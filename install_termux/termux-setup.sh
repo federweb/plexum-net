@@ -436,20 +436,6 @@ ok "Scripts installed: start-server, stop-server, server-status, run-looped, nod
 
 
 
-# 11. INSTALL TERMINAL
-info "Installing Terminal..."
-
-# terminal/index.php and terminal/daemon.php arrive via apps.zip (already in ~/www/terminal/).
-# The setup only needs to verify they exist and create the queue/session dirs.
-if [ ! -f "$WWW_DIR/terminal/index.php" ] || [ ! -f "$WWW_DIR/terminal/daemon.php" ]; then
-    fail "Terminal files not found in ~/www/terminal/ — check that apps.zip includes terminal/"
-fi
-
-# Queue and session dirs kept outside ~/www/ to avoid web exposure
-mkdir -p "$TMP_DIR/.terminal" "$TMP_DIR/.sessions"
-
-ok "Terminal ready (~/www/terminal/)"
-
 # 11.5. INSTALL PULSETERMINAL (cli/)
 info "Installing PulseTerminal (CLI over WS)..."
 
