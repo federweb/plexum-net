@@ -150,8 +150,9 @@ NOVNC_DIR="$HOME/services/novnc"
 LOG_DIR="$HOME/tmp"
 mkdir -p "$LOG_DIR"
 
-# Screen Sharing must be listening on :5900
-if ! lsof -nP -iTCP:$VNC_PORT -sTCP:LISTEN > /dev/null 2>&1; then
+# Screen Sharing must be listening on :5900. Probe with nc, not lsof: the
+# socket is owned by launchd (root) and a non-root lsof never sees it.
+if ! nc -z -G 2 127.0.0.1 $VNC_PORT > /dev/null 2>&1; then
     echo "[desktop] WARNING: nothing listening on :$VNC_PORT — Screen Sharing is off."
     echo "[desktop] Enable it: System Settings → General → Sharing → Screen Sharing"
 fi
@@ -160,8 +161,10 @@ fi
 pkill -f "websockify.*$WS_PORT" 2>/dev/null
 sleep 1
 
-# websockify + static noVNC (loopback target; auth = macOS login via noVNC ARD)
-python3 -m websockify --web="$NOVNC_DIR" $WS_PORT 127.0.0.1:$VNC_PORT \
+# websockify + static noVNC (loopback target; auth = macOS login via noVNC ARD).
+# Listen on loopback only: nginx (auth_gate) is the only front door. A bare
+# port would bind 0.0.0.0 and expose noVNC on the LAN without auth_gate.
+python3 -m websockify --web="$NOVNC_DIR" 127.0.0.1:$WS_PORT 127.0.0.1:$VNC_PORT \
     > "$LOG_DIR/websockify.log" 2>&1 &
 
 echo "[desktop] websockify :$WS_PORT → 127.0.0.1:$VNC_PORT  |  noVNC $NOVNC_DIR"
@@ -194,10 +197,14 @@ else
     # right before the catch-all "location / {": `set` is only valid at
     # server/location level (NOT in the http block where the macOS conf
     # keeps client_max_body_size).
-    python3 << 'PYEOF'
+    # BREW_PREFIX is passed in: with `nginx -c <conf>` a relative
+    # `include fastcgi_params;` resolves against ~/nodepulse-bin/ (the conf's
+    # own dir), where no fastcgi_params exists — it must be absolute.
+    BREW_PREFIX="$(brew --prefix)" python3 << 'PYEOF'
 import os, re, sys
 
 conf = os.path.expanduser('~/nodepulse-bin/nginx.conf')
+fastcgi_params = os.path.join(os.environ['BREW_PREFIX'], 'etc/nginx/fastcgi_params')
 
 with open(conf) as f:
     lines = f.readlines()
@@ -221,7 +228,7 @@ EXACT_BLOCK = '''\
             error_page 401 = @desktop_login;
             fastcgi_pass 127.0.0.1:9000;
             fastcgi_param SCRIPT_FILENAME $document_root/desktop/index.php;
-            include fastcgi_params;
+            include @FASTCGI_PARAMS@;
         }
 
         # Prefix match: static noVNC files + WebSocket upgrade to websockify
@@ -244,7 +251,7 @@ EXACT_BLOCK = '''\
             return 302 $real_scheme://$host/cli-login.php?return=$request_uri;
         }
 
-'''
+'''.replace('@FASTCGI_PARAMS@', fastcgi_params)
 
 inserted = False
 for i, line in enumerate(lines):
