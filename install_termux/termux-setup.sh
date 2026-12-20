@@ -1,8 +1,11 @@
 #!/data/data/com.termux/files/usr/bin/bash
 
 #============================================================
-# DEFINITIVE SETUP: PHP + WEB SERVER + CLOUDFLARE TUNNEL
+# DEFINITIVE SETUP: PHP + WEB SERVER + CLOUDFLARE TUNNEL + TOR
 # For Termux on Android
+#
+# Both transports are installed; the choice is made at start time:
+#   start-server [cloudflared|tor] [--no-gossip]
 #
 # RESOLVED ISSUES:
 # - OPcache lock "Permission denied (13)" on Android SELinux
@@ -11,12 +14,17 @@
 # - Missing DNS resolver for cloudflared
 # - killall requires root on some devices
 #
-# AUTO-DETECT STRATEGY:
-# 1. Try lighttpd + php-cgi spawn (simpler)
-# 2. If SELinux blocks PHP execution, use nginx + manual php-cgi (universal)
+# WEB SERVER: nginx + manually started php-cgi (works under every
+# SELinux policy). lighttpd is no longer used.
+#
+# TOR (no root): runs as the Termux user, state under ~/.nodepulse
+# (tor/ = DataDirectory, onion/ = onion service keys).
+#
+# Android suspends background processes: run termux-wake-lock
+# before start-server.
 #
 # PHP FILES GO IN: ~/www/
-# START: start-server
+# START: start-server [cloudflared|tor] [--no-gossip]
 # STOP:  stop-server
 # STATUS: server-status
 #============================================================
@@ -38,7 +46,7 @@ info() { echo -e "${YELLOW}[...] $1${NC}"; }
 
 echo ""
 echo "============================================"
-echo "  PHP + CLOUDFLARE SETUP FOR TERMUX"
+echo "  PHP + CLOUDFLARE + TOR SETUP FOR TERMUX"
 echo "============================================"
 echo ""
 
@@ -49,8 +57,13 @@ yes | pkg upgrade -y > /dev/null 2>&1
 ok "System updated"
 
 info "Installing packages..."
-pkg install -y php lighttpd nginx cloudflared curl unzip openssl-tool python tmux nodejs > /dev/null 2>&1
+pkg install -y php nginx cloudflared tor curl unzip openssl-tool python tmux nodejs > /dev/null 2>&1
 ok "Packages installed"
+
+# Node-to-node traffic goes through Tor via PHP's curl extension
+# (CURLOPT_PROXY): without it gossip and heartbeat requests are skipped.
+php -m 2>/dev/null | grep -qix curl || fail "PHP curl extension missing (php -m): required for the Tor proxy"
+ok "PHP curl extension available"
 
 info "Installing Python deps (aiohttp) for PulseTerminal..."
 pip install --break-system-packages -q aiohttp > /dev/null 2>&1 || \
@@ -98,55 +111,7 @@ echo "nameserver 8.8.8.8" > "$PREFIX/etc/resolv.conf"
 echo "nameserver 1.1.1.1" >> "$PREFIX/etc/resolv.conf"
 ok "DNS configured"
 
-# 6. CONFIGURE LIGHTTPD
-info "Configuring lighttpd..."
-mkdir -p "$PREFIX/etc/lighttpd"
-cat > "$PREFIX/etc/lighttpd/lighttpd.conf" << LCONF
-server.document-root = "$WWW_DIR"
-server.port = 8080
-server.bind = "127.0.0.1"
-server.errorlog = "$TMP_DIR/lighttpd-error.log"
-index-file.names = ("index.php", "index.html")
-mimetype.assign = (
-    ".html" => "text/html",
-    ".htm"  => "text/html",
-    ".css"  => "text/css",
-    ".js"   => "application/javascript",
-    ".json" => "application/json",
-    ".png"  => "image/png",
-    ".jpg"  => "image/jpeg",
-    ".jpeg" => "image/jpeg",
-    ".gif"  => "image/gif",
-    ".svg"  => "image/svg+xml",
-    ".ico"  => "image/x-icon",
-    ".webp" => "image/webp",
-    ".woff" => "font/woff",
-    ".woff2"=> "font/woff2",
-    ".ttf"  => "font/ttf",
-    ".otf"  => "font/otf",
-    ".pdf"  => "application/pdf",
-    ".zip"  => "application/zip",
-    ".mp3"  => "audio/mpeg",
-    ".mp4"  => "video/mp4",
-    ".xml"  => "application/xml",
-    ".txt"  => "text/plain"
-)
-server.modules += ("mod_fastcgi", "mod_rewrite")
-fastcgi.server = (
-    ".php" => ((
-        "bin-path" => "$PREFIX/bin/php-cgi",
-        "socket" => "$TMP_DIR/php.socket",
-        "max-procs" => 1,
-        "bin-environment" => (
-            "PHP_FCGI_CHILDREN" => "2",
-            "TMPDIR" => "$TMP_DIR"
-        )
-    ))
-)
-LCONF
-ok "Lighttpd configured"
-
-# 7. CONFIGURE NGINX
+# 6. CONFIGURE NGINX
 info "Configuring nginx..."
 cat > "$PREFIX/etc/nginx/nginx.conf" << 'NCONF'
 worker_processes 1;
@@ -154,8 +119,18 @@ events { worker_connections 128; }
 http {
     include mime.types;
     client_max_body_size 950M;
+
+    # Requests arriving on the onion listener are tagged for PHP as
+    # $_SERVER['NP_VIA_TOR'] (a fastcgi param: the client cannot forge it).
+    map $server_port $np_via_tor {
+        8081    1;
+        default "";
+    }
+
     server {
         listen 8080;
+        # Tor onion service target (start-server tor). Loopback only.
+        listen 127.0.0.1:8081;
         server_name localhost;
         # Behind cloudflared: emit relative Location headers so the internal
         # port never leaks into redirects (e.g. /beacon -> :8080/beacon/).
@@ -175,6 +150,7 @@ http {
             fastcgi_pass_request_body off;
             fastcgi_param CONTENT_LENGTH "";
             include fastcgi_params;
+            fastcgi_param NP_VIA_TOR $np_via_tor;
         }
 
         # PulseTerminal — WebSocket proxy to local Python server.
@@ -221,17 +197,41 @@ http {
             fastcgi_index index.php;
             fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
             include fastcgi_params;
+            fastcgi_param NP_VIA_TOR $np_via_tor;
         }
     }
 }
 NCONF
 ok "Nginx configured"
 
-# 8. AUTO-DETECT MODE
-# Tests actual PHP execution — lighttpd can return HTTP 200 for static
-# files even when PHP-FastCGI is blocked by SELinux, so we must verify
-# that PHP code actually runs before saving the mode.
-info "Running server auto-detection..."
+# 7. CONFIGURE TOR
+# One tor instance, started by ~/bin/nodepulse as the Termux user (no root):
+#  - always: SOCKS 127.0.0.1:9050 for outbound node-to-node traffic
+#  - 'start-server tor' only: onion service -> 127.0.0.1:8081,
+#    added on the command line (HiddenServiceDir ~/.nodepulse/onion)
+# All tor state lives under ~/.nodepulse: one backup keeps the identity
+# and the onion address (onion/hs_ed25519_secret_key).
+info "Configuring tor..."
+command -v tor > /dev/null 2>&1 || fail "tor not installed"
+TOR_RC="$PREFIX/etc/tor/torrc-nodepulse"
+mkdir -p "$PREFIX/etc/tor" "$HOME/.nodepulse"
+mkdir -p -m 700 "$HOME/.nodepulse/tor"
+chmod 700 "$HOME/.nodepulse/tor"
+cat > "$TOR_RC" << TORRC
+# NodePulse — Tor configuration (written by termux-setup.sh)
+# Started by ~/bin/nodepulse:  tor -f $TOR_RC [onion options]
+DataDirectory $HOME/.nodepulse/tor
+RunAsDaemon 1
+Log notice file $TMP_DIR/tor-nodepulse.log
+SocksPort 127.0.0.1:9050
+TORRC
+tor --verify-config -f "$TOR_RC" > /dev/null 2>&1 || fail "Invalid tor configuration ($TOR_RC)"
+ok "tor configured (SOCKS 127.0.0.1:9050, onion on demand)"
+
+# 8. TEST nginx + php-cgi
+# Tests actual PHP execution (not just HTTP 200), on the public port
+# and on the onion listener.
+info "Testing nginx + php-cgi..."
 
 pkill lighttpd 2>/dev/null
 nginx -s stop 2>/dev/null
@@ -242,40 +242,26 @@ sleep 1
 # Create a PHP test file
 echo '<?php echo "PHP_OK"; ?>' > "$WWW_DIR/_phptest.php"
 
-# Try lighttpd first
-lighttpd -f "$PREFIX/etc/lighttpd/lighttpd.conf"
+PHP_FCGI_CHILDREN=2 PHP_FCGI_MAX_REQUESTS=1000 php-cgi -d opcache.enable=0 -b 127.0.0.1:9000 &
+PHPCGI_PID=$!
+sleep 1
+
+nginx
 sleep 2
 
 PHPTEST=$(curl -s http://127.0.0.1:8080/_phptest.php 2>/dev/null)
-if [ "$PHPTEST" = "PHP_OK" ]; then
-    echo "lighttpd" > "$MODE_FILE"
-    ok "Lighttpd + PHP works! Using LIGHTTPD mode"
-    pkill lighttpd 2>/dev/null
-else
-    pkill lighttpd 2>/dev/null
-    info "Lighttpd PHP execution blocked (SELinux?), trying nginx..."
-    sleep 1
+PHPTEST_TOR=$(curl -s http://127.0.0.1:8081/_phptest.php 2>/dev/null)
 
-    PHP_FCGI_CHILDREN=2 PHP_FCGI_MAX_REQUESTS=1000 php-cgi -d opcache.enable=0 -b 127.0.0.1:9000 &
-    PHPCGI_PID=$!
-    sleep 1
-
-    nginx
-    sleep 2
-
-    PHPTEST=$(curl -s http://127.0.0.1:8080/_phptest.php 2>/dev/null)
-    if [ "$PHPTEST" = "PHP_OK" ]; then
-        echo "nginx" > "$MODE_FILE"
-        ok "Nginx + php-cgi works! Using NGINX mode"
-    else
-        fail "No server can execute PHP. Check the logs."
-    fi
-
-    nginx -s stop 2>/dev/null
-    kill $PHPCGI_PID 2>/dev/null
-fi
-
+nginx -s stop 2>/dev/null
+kill $PHPCGI_PID 2>/dev/null
 rm -f "$WWW_DIR/_phptest.php"
+
+if [ "$PHPTEST" = "PHP_OK" ] && [ "$PHPTEST_TOR" = "PHP_OK" ]; then
+    echo "nginx" > "$MODE_FILE"
+    ok "nginx + php-cgi works! (:8080 and onion :8081)"
+else
+    fail "PHP execution failed (:8080 '$PHPTEST', :8081 '$PHPTEST_TOR'). Check the nginx logs."
+fi
 SERVER_MODE=$(cat "$MODE_FILE")
 
 # 8.5. GENERATE NODEPULSE IDENTITY
@@ -345,7 +331,17 @@ if [ ! -f "$NP_IDENTITY/private.pem" ]; then
                 'ttl_hours'              => 24,
                 'serve_downloads'        => true,
                 'auto_update'            => true,
-                'log_level'              => 'info'
+                'log_level'              => 'info',
+                // node-to-node traffic always through Tor (see start-server)
+                'proxy'                  => 'socks5h://127.0.0.1:9050',
+                'maintenance_interval_sec' => 600,
+                // every Tor client reaches nginx as 127.0.0.1: shared quota
+                'rate_limits'            => array(
+                    'announce'    => array(20, 3600),
+                    'publish_url' => array(100, 3600),
+                    'heartbeat'   => array(500, 3600),
+                    'gossip'      => array(250, 3600)
+                )
             );
             file_put_contents('$WWW_DIR/nodepulse/node_config.json', json_encode(\$cfg, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
         "
@@ -486,15 +482,24 @@ echo "    keys         - ~/.nodepulse/"
 echo ""
 echo "  Your PHP files go in:  ~/www/"
 echo ""
-echo "  Available commands:"
-echo "    bash ~/bin/start-server   - Start PHP + Cloudflare tunnel"
-echo "    bash ~/bin/stop-server    - Stop everything"
-echo "    bash ~/bin/server-status  - Check service status"
+echo "  Available commands (~/bin is in PATH from the next session,"
+echo "  or now after: source ~/.bashrc):"
+echo "    start-server                  - nginx + PHP + Cloudflare tunnel + gossip"
+echo "    start-server tor              - same, published as a Tor onion service"
+echo "    start-server ... --no-gossip  - serve only, URL not announced"
+echo "    run-looped -12 [tor] [--no-gossip]  - restart every 12 hours"
+echo "    stop-server                   - Stop everything"
+echo "    server-status                 - Check service status"
+echo ""
+echo "  Node-to-node traffic always goes through Tor (SOCKS 127.0.0.1:9050)."
+echo "  Back up ~/.nodepulse/ to keep both the identity and the onion address."
 echo ""
 echo "  Web terminal available at:"
-echo "    http://<tunnel-url>/terminal/   (PHP daemon)"
-echo "    http://<tunnel-url>/cli/        (PulseTerminal — WS + tmux)"
+echo "    <public-url>/cli/   (PulseTerminal — WS + tmux)"
 echo ""
-echo "  The public trycloudflare.com link will appear"
-echo "  after running bash ~/bin/start-server"
+echo "  IMPORTANT: Android suspends background processes."
+echo "  Run termux-wake-lock before start-server."
+echo ""
+echo "  The public URL (trycloudflare.com or .onion) appears"
+echo "  after running start-server"
 echo ""

@@ -2,37 +2,54 @@
 
 #============================================================
 # server-status
-# Shows the status of all services.
+# Shows the status of all services (Termux — always nginx).
 #============================================================
 
-MODE=$(cat "$HOME/.server-mode" 2>/dev/null || echo "unknown")
+PREFIX=/data/data/com.termux/files/usr
+TOR_RC="$PREFIX/etc/tor/torrc-nodepulse"
+TOR_LOG="$HOME/tmp/tor-nodepulse.log"
+
 echo ""
-echo "=== SERVICE STATUS (mode: $MODE) ==="
+echo "=== SERVICE STATUS (NodePulse Termux) ==="
 echo ""
 
-if [ "$MODE" = "lighttpd" ]; then
-    if pgrep -x lighttpd > /dev/null; then
-        echo "Lighttpd:    RUNNING"
-    else
-        echo "Lighttpd:    STOPPED"
-    fi
+if [ -f "$HOME/tmp/.np_mode" ]; then
+    read -r MODE_TRANSPORT MODE_GOSSIP < "$HOME/tmp/.np_mode"
+    [ "$MODE_GOSSIP" = "--no-gossip" ] && MODE_GOSSIP="off" || MODE_GOSSIP="on"
+    echo "Transport:   $MODE_TRANSPORT (gossip $MODE_GOSSIP)"
 else
-    if pgrep -x nginx > /dev/null; then
-        echo "Nginx:       RUNNING"
-    else
-        echo "Nginx:       STOPPED"
-    fi
-    if pgrep -f "php-cgi" > /dev/null; then
-        echo "PHP-CGI:     RUNNING"
-    else
-        echo "PHP-CGI:     STOPPED"
-    fi
+    echo "Transport:   - (server not started)"
+fi
+echo "Public URL:  $(cat "$HOME/tmp/.np_url" 2>/dev/null || echo '-')"
+echo ""
+
+if pgrep -x nginx > /dev/null; then
+    echo "Nginx:       RUNNING"
+else
+    echo "Nginx:       STOPPED"
+fi
+
+if pgrep -f "php-cgi" > /dev/null; then
+    echo "PHP-CGI:     RUNNING"
+else
+    echo "PHP-CGI:     STOPPED"
 fi
 
 if pgrep -x cloudflared > /dev/null; then
     echo "Cloudflared: RUNNING"
 else
     echo "Cloudflared: STOPPED"
+fi
+
+if pgrep -f "tor -f $TOR_RC" > /dev/null; then
+    BOOT=$(grep -oP 'Bootstrapped \K[0-9]+%' "$TOR_LOG" 2>/dev/null | tail -n 1)
+    if pgrep -f "tor -f $TOR_RC.*HiddenServiceDir" > /dev/null; then
+        echo "Tor:         RUNNING (bootstrap ${BOOT:-?}, SOCKS + onion service)"
+    else
+        echo "Tor:         RUNNING (bootstrap ${BOOT:-?}, SOCKS only)"
+    fi
+else
+    echo "Tor:         STOPPED"
 fi
 
 
@@ -59,6 +76,9 @@ HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:8080 2>/dev/
 echo "HTTP test:   $HTTP_CODE"
 echo ""
 echo "PHP files:   ~/www/"
-echo "Gossip log:  ~/.nodepulse/gossip.log"
-echo "Mode:        $MODE"
+echo "Node ID:     $(cat "$HOME/.nodepulse/node_id" 2>/dev/null || echo 'not generated')"
+ONION=$(tr -d '[:space:]' < "$HOME/.nodepulse/onion/hostname" 2>/dev/null)
+echo "Onion:       ${ONION:-not generated yet (first 'start-server tor')}"
+echo "Tor log:     $TOR_LOG"
+echo "Gossip log:  ~/www/nodepulse/data/logs/maintenance.log"
 echo ""

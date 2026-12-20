@@ -2,77 +2,121 @@
 
 #============================================================
 # start-server
-# Starts the PHP web server + Cloudflare tunnel.
-# Mode (lighttpd or nginx) is read from ~/.server-mode.
-# If lighttpd fails the PHP execution test, automatically
-# falls back to nginx and updates the mode file.
+# Starts nginx + php-cgi + the chosen transport + NodePulse.
+# Termux — always in nginx mode (lighttpd is no longer used).
+#
+# Usage:
+#   start-server [cloudflared|tor] [--no-gossip]
+#
+#   (no arguments)   cloudflared + gossip
+#   cloudflared      public URL https://<random>.trycloudflare.com
+#   tor              public URL http://<stable>.onion (Tor Browser)
+#   --no-gossip      serve only: the URL is not announced and the
+#                    node does not take part in gossip
+#
+# Outbound node-to-node traffic always goes through Tor.
+# Android suspends background processes: run termux-wake-lock
+# (or use the notification's "Acquire wakelock") before starting.
 #============================================================
 
 PREFIX=/data/data/com.termux/files/usr
-MODE=$(cat "$HOME/.server-mode" 2>/dev/null)
+
+usage() {
+    echo ""
+    echo "Usage:  start-server [cloudflared|tor] [--no-gossip]"
+    echo ""
+    echo "        (no arguments)  cloudflared + gossip"
+    echo "        cloudflared     Cloudflare quick tunnel"
+    echo "        tor             Tor onion service"
+    echo "        --no-gossip     do not announce the URL, no gossip"
+    echo ""
+    exit 1
+}
+
+TRANSPORT="cloudflared"
+GOSSIP_ARG=""
+for arg in "$@"; do
+    case "$arg" in
+        cloudflared|tor) TRANSPORT="$arg" ;;
+        --no-gossip)     GOSSIP_ARG="--no-gossip" ;;
+        -h|--help)       usage ;;
+        *) echo "[ERROR] Unknown option: $arg"; usage ;;
+    esac
+done
 
 echo ""
 echo "================================"
-echo "  STARTING SERVER (mode: $MODE)"
+echo "  STARTING SERVER (nginx + $TRANSPORT${GOSSIP_ARG:+, no gossip})"
 echo "================================"
 echo ""
 
-# Stop everything cleanly (kills nodepulse loop, maintenance daemon, cloudflared, etc.)
+# Stop everything cleanly (nodepulse loop, maintenance daemon, cloudflared, tor, ...)
 STOP_SCRIPT="$(dirname "$(readlink -f "$0")")/stop-server"
 if [ -f "$STOP_SCRIPT" ]; then
     bash "$STOP_SCRIPT"
 elif [ -f "$HOME/bin/stop-server" ]; then
     bash "$HOME/bin/stop-server"
-else
-    # Fallback: manual cleanup
-    pkill lighttpd 2>/dev/null
-    nginx -s stop 2>/dev/null
-    pkill php-cgi 2>/dev/null
-    pkill cloudflared 2>/dev/null
-    pkill -f "www/cli/server.py" 2>/dev/null
 fi
-rm -f ~/tmp/php.socket* 2>/dev/null
 sleep 1
+
+# Runtime settings for the PHP side (read on every request / cycle):
+# - proxy: node-to-node traffic always through Tor
+# - maintenance_interval_sec: lazy cron in api.php/gossip.php. 600s with
+#   gossip (the daemon already runs every 300s); with --no-gossip it is
+#   pushed out of reach so incoming requests never trigger outbound gossip
+# - rate_limits: every Tor client reaches nginx as 127.0.0.1 and shares
+#   one quota, so use the higher limits (only if none are configured)
+NP_CFG="$HOME/www/nodepulse/node_config.json"
+if [ -f "$NP_CFG" ]; then
+    php -d opcache.enable=0 -r '
+        $f = $argv[1];
+        $c = json_decode(@file_get_contents($f), true);
+        if (!is_array($c)) exit(1);
+        $c["proxy"] = "socks5h://127.0.0.1:9050";
+        $c["maintenance_interval_sec"] = ($argv[2] === "--no-gossip") ? 315360000 : 600;
+        if (!isset($c["rate_limits"])) {
+            $c["rate_limits"] = array(
+                "announce"    => array(20, 3600),
+                "publish_url" => array(100, 3600),
+                "heartbeat"   => array(500, 3600),
+                "gossip"      => array(250, 3600),
+            );
+        }
+        $tmp = $f . ".tmp";
+        file_put_contents($tmp, json_encode($c, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
+        rename($tmp, $f);
+    ' "$NP_CFG" "${GOSSIP_ARG:-gossip}" || echo "[WARN] Could not update $NP_CFG"
+fi
+echo "$TRANSPORT ${GOSSIP_ARG:-gossip}" > "$HOME/tmp/.np_mode"
 
 # PHP test file to verify actual execution (not just HTTP 200)
 echo '<?php echo "PHP_OK"; ?>' > ~/www/_phptest.php
 
-STARTED=0
+# Start php-cgi
+echo "[...] Starting php-cgi (port 9000)..."
+PHP_FCGI_CHILDREN=2 PHP_FCGI_MAX_REQUESTS=0 php-cgi -d opcache.enable=0 -b 127.0.0.1:9000 &
+sleep 1
 
-if [ "$MODE" = "lighttpd" ]; then
-    echo "[...] Starting lighttpd..."
-    lighttpd -f $PREFIX/etc/lighttpd/lighttpd.conf
-    sleep 2
+# Start nginx (:8080 local + cloudflared, 127.0.0.1:8081 onion service)
+echo "[...] Starting nginx..."
+nginx
+sleep 2
 
-    PHPTEST=$(curl -s http://127.0.0.1:8080/_phptest.php 2>/dev/null)
-    if [ "$PHPTEST" = "PHP_OK" ]; then
-        STARTED=1
-    else
-        echo "[WARN] Lighttpd PHP execution failed (SELinux?), switching to nginx..."
-        pkill lighttpd 2>/dev/null
-        echo "nginx" > "$HOME/.server-mode"
-        sleep 1
-    fi
-fi
-
-if [ $STARTED -eq 0 ]; then
-    echo "[...] Starting php-cgi on port 9000..."
-    PHP_FCGI_CHILDREN=2 PHP_FCGI_MAX_REQUESTS=0 php-cgi -d opcache.enable=0 -b 127.0.0.1:9000 &
-    sleep 1
-    echo "[...] Starting nginx..."
-    nginx
-    sleep 2
-
-    PHPTEST=$(curl -s http://127.0.0.1:8080/_phptest.php 2>/dev/null)
-    if [ "$PHPTEST" != "PHP_OK" ]; then
-        echo "[ERROR] Nginx PHP execution failed (HTTP: $(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/_phptest.php))"
-        echo "        Check: ~/www/index.php exists? nginx log?"
-        rm -f ~/www/_phptest.php
-        exit 1
-    fi
-fi
-
+# Verify PHP execution
+PHPTEST=$(curl -s http://127.0.0.1:8080/_phptest.php 2>/dev/null)
+PHPTEST_TOR=$(curl -s http://127.0.0.1:8081/_phptest.php 2>/dev/null)
 rm -f ~/www/_phptest.php
+if [ "$PHPTEST" != "PHP_OK" ]; then
+    echo "[ERROR] PHP execution failed on :8080 (HTTP: $(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/_phptest.php))"
+    echo "        Check: ~/www/index.php exists? nginx error log?"
+    exit 1
+fi
+if [ "$TRANSPORT" = "tor" ] && [ "$PHPTEST_TOR" != "PHP_OK" ]; then
+    echo "[ERROR] PHP execution failed on 127.0.0.1:8081 (onion listener)"
+    echo "        Run termux-setup.sh again to configure nginx for Tor."
+    exit 1
+fi
+echo "[OK] nginx + php-cgi running on port 8080"
 
 
 # Start PulseTerminal (Python WebSocket server behind nginx /cli/ proxy)
@@ -103,11 +147,12 @@ if command -v pm2 &>/dev/null && [ -f ~/services/peerserver/server.js ]; then
     echo "[OK] PeerServer running on :9001"
 fi
 
-# Start cloudflared with NodePulse (auto-registers the node)
-echo "[...] Starting Cloudflare tunnel + NodePulse..."
+# Start transport + NodePulse (foreground)
+echo "[...] Starting $TRANSPORT + NodePulse..."
 echo ""
 if [ -f "$HOME/bin/nodepulse" ]; then
-    bash "$HOME/bin/nodepulse"
+    bash "$HOME/bin/nodepulse" "$TRANSPORT" $GOSSIP_ARG
 else
-    cloudflared tunnel --url http://127.0.0.1:8080
+    echo "[ERROR] ~/bin/nodepulse not found. Run termux-setup.sh again."
+    exit 1
 fi

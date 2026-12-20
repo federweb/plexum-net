@@ -2,15 +2,21 @@
 
 #============================================================
 # stop-server
-# Stops all services: lighttpd/nginx, php-cgi, cloudflared.
+# Stops all services: nginx, php-cgi, cloudflared, tor,
+# nodepulse loop, maintenance daemon, PulseTerminal.
 #============================================================
 
+PREFIX=/data/data/com.termux/files/usr
+
 echo "[...] Stopping all services..."
-pkill lighttpd 2>/dev/null
+
 nginx -s stop 2>/dev/null
+# lighttpd is no longer used: stop it in case an older install left it on :8080
+pkill lighttpd 2>/dev/null
 pkill php-cgi 2>/dev/null
 pm2 stop peerserver 2>/dev/null
-# Kill nodepulse tunnel loop (prevents cloudflared from being restarted)
+
+# Kill nodepulse loop (its trap also stops tor + maintenance daemon)
 NP_LOOP_PID_FILE="$HOME/tmp/.np_loop_pid"
 if [ -f "$NP_LOOP_PID_FILE" ]; then
     NP_PID=$(cat "$NP_LOOP_PID_FILE")
@@ -19,9 +25,9 @@ if [ -f "$NP_LOOP_PID_FILE" ]; then
     fi
     rm -f "$NP_LOOP_PID_FILE"
 fi
-pkill -f nodepulse 2>/dev/null
+pkill -f "bin/nodepulse" 2>/dev/null
 
-# Kill maintenance loop
+# Kill maintenance daemon
 MAINT_PID_FILE="$HOME/tmp/.np_maint_pid"
 if [ -f "$MAINT_PID_FILE" ]; then
     MPID=$(cat "$MAINT_PID_FILE")
@@ -32,6 +38,9 @@ if [ -f "$MAINT_PID_FILE" ]; then
 fi
 
 pkill cloudflared 2>/dev/null
+# Only the tor instance started by nodepulse
+pkill -f "tor -f $PREFIX/etc/tor/torrc-nodepulse" 2>/dev/null
 pkill -f "www/cli/server.py" 2>/dev/null
-rm -f ~/tmp/php.socket* 2>/dev/null
+rm -f ~/tmp/php.socket* ~/tmp/.np_mode ~/tmp/.np_url 2>/dev/null
+
 echo "[OK] All services stopped."
