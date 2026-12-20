@@ -2,10 +2,47 @@
 
 #============================================================
 # start-server (Raspberry Pi)
-# Starts nginx + php-cgi + PulseTerminal + PeerServer + tunnel.
+# Starts nginx + php-cgi + PulseTerminal + PeerServer + the
+# chosen transport + NodePulse.
 # Everything runs as the current user; nginx uses its own
 # prefix in ~/nginx/ so no root and no /etc/nginx involved.
+#
+# Usage:
+#   start-server [cloudflared|tor] [--no-gossip]
+#
+#   (no arguments)   cloudflared + gossip
+#   cloudflared      public URL https://<random>.trycloudflare.com
+#   tor              public URL http://<stable>.onion (Tor Browser)
+#   --no-gossip      serve only: the URL is not announced and the
+#                    node does not take part in gossip
+#
+# Outbound node-to-node traffic always goes through Tor.
+# Under systemd the options come from NODEPULSE_ARGS in
+# ~/.nodepulse/nodepulse.env (see nodepulse.service).
 #============================================================
+
+usage() {
+    echo ""
+    echo "Usage:  start-server [cloudflared|tor] [--no-gossip]"
+    echo ""
+    echo "        (no arguments)  cloudflared + gossip"
+    echo "        cloudflared     Cloudflare quick tunnel"
+    echo "        tor             Tor onion service"
+    echo "        --no-gossip     do not announce the URL, no gossip"
+    echo ""
+    exit 1
+}
+
+TRANSPORT="cloudflared"
+GOSSIP_ARG=""
+for arg in "$@"; do
+    case "$arg" in
+        cloudflared|tor) TRANSPORT="$arg" ;;
+        --no-gossip)     GOSSIP_ARG="--no-gossip" ;;
+        -h|--help)       usage ;;
+        *) echo "[ERROR] Unknown option: $arg"; usage ;;
+    esac
+done
 
 NGINX_PREFIX="$HOME/nginx"
 NGINX_CONF="$NGINX_PREFIX/nginx.conf"
@@ -17,7 +54,7 @@ NGINX_BIN="$(cat "$HOME/.nginx-bin" 2>/dev/null)"
 
 echo ""
 echo "================================"
-echo "  STARTING SERVER (nginx)"
+echo "  STARTING SERVER (nginx + $TRANSPORT${GOSSIP_ARG:+, no gossip})"
 echo "================================"
 echo ""
 
@@ -36,9 +73,41 @@ else
     "$NGINX_BIN" -s stop -c "$NGINX_CONF" -p "$NGINX_PREFIX/" 2>/dev/null
     pkill -u "$(id -u)" php-cgi 2>/dev/null
     pkill -u "$(id -u)" cloudflared 2>/dev/null
+    pkill -u "$(id -u)" -f "tor -f $HOME/.nodepulse/torrc-nodepulse" 2>/dev/null
     pkill -u "$(id -u)" -f "www/cli/server.py" 2>/dev/null
 fi
 sleep 1
+
+# Runtime settings for the PHP side (read on every request / cycle):
+# - proxy: node-to-node traffic always through Tor
+# - maintenance_interval_sec: lazy cron in api.php/gossip.php. 600s with
+#   gossip (the daemon already runs every 300s); with --no-gossip it is
+#   pushed out of reach so incoming requests never trigger outbound gossip
+# - rate_limits: every Tor client reaches nginx as 127.0.0.1 and shares
+#   one quota, so use the higher limits (only if none are configured)
+NP_CFG="$HOME/www/nodepulse/node_config.json"
+if [ -f "$NP_CFG" ]; then
+    php -d opcache.enable=0 -r '
+        $f = $argv[1];
+        $c = json_decode(@file_get_contents($f), true);
+        if (!is_array($c)) exit(1);
+        $c["proxy"] = "socks5h://127.0.0.1:9050";
+        $c["maintenance_interval_sec"] = ($argv[2] === "--no-gossip") ? 315360000 : 600;
+        if (!isset($c["rate_limits"])) {
+            $c["rate_limits"] = array(
+                "announce"    => array(20, 3600),
+                "publish_url" => array(100, 3600),
+                "heartbeat"   => array(500, 3600),
+                "gossip"      => array(250, 3600),
+            );
+        }
+        $tmp = $f . ".tmp";
+        file_put_contents($tmp, json_encode($c, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
+        rename($tmp, $f);
+    ' "$NP_CFG" "${GOSSIP_ARG:-gossip}" || echo "[WARN] Could not update $NP_CFG"
+fi
+mkdir -p "$HOME/tmp"
+echo "$TRANSPORT ${GOSSIP_ARG:-gossip}" > "$HOME/tmp/.np_mode"
 
 # PHP test file
 echo '<?php echo "PHP_OK"; ?>' > ~/www/_phptest.php
@@ -48,13 +117,15 @@ echo "[...] Starting php-cgi (port 9000)..."
 PHP_FCGI_CHILDREN=2 PHP_FCGI_MAX_REQUESTS=0 php-cgi -d opcache.enable=0 -b 127.0.0.1:9000 &
 sleep 1
 
-# Start nginx (unprivileged, own prefix)
+# Start nginx (unprivileged, own prefix; :8080 local + cloudflared,
+# 127.0.0.1:8091 onion service)
 echo "[...] Starting nginx..."
 "$NGINX_BIN" -c "$NGINX_CONF" -p "$NGINX_PREFIX/"
 sleep 2
 
 # Verify PHP execution
 PHPTEST=$(curl -s http://127.0.0.1:8080/_phptest.php 2>/dev/null)
+PHPTEST_TOR=$(curl -s http://127.0.0.1:8091/_phptest.php 2>/dev/null)
 if [ "$PHPTEST" != "PHP_OK" ]; then
     echo "[ERROR] PHP execution failed (HTTP: $(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/_phptest.php))"
     echo "        Check: ~/www/index.php exists? ~/nginx/logs/error.log?"
@@ -63,6 +134,11 @@ if [ "$PHPTEST" != "PHP_OK" ]; then
     exit 1
 fi
 rm -f ~/www/_phptest.php
+if [ "$TRANSPORT" = "tor" ] && [ "$PHPTEST_TOR" != "PHP_OK" ]; then
+    echo "[ERROR] PHP execution failed on 127.0.0.1:8091 (onion listener)"
+    echo "        Run rpi-setup.sh again to configure nginx for Tor."
+    exit 1
+fi
 echo "[OK] nginx + php-cgi running on port 8080"
 
 
@@ -93,11 +169,12 @@ if command -v pm2 &>/dev/null && [ -f ~/services/peerserver/server.js ]; then
     echo "[OK] PeerServer running on :9001"
 fi
 
-# Start cloudflared with NodePulse
-echo "[...] Starting Cloudflare tunnel + NodePulse..."
+# Start transport + NodePulse (foreground)
+echo "[...] Starting $TRANSPORT + NodePulse..."
 echo ""
 if [ -f "$HOME/bin/nodepulse" ]; then
-    bash "$HOME/bin/nodepulse"
+    bash "$HOME/bin/nodepulse" "$TRANSPORT" $GOSSIP_ARG
 else
-    "$HOME/bin/cloudflared" tunnel --url http://127.0.0.1:8080
+    echo "[ERROR] ~/bin/nodepulse not found. Run rpi-setup.sh again."
+    exit 1
 fi

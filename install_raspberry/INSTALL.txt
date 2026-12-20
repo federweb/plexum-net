@@ -31,9 +31,11 @@ Do NOT run the installer as root.
     bash rpi-setup.sh
 
    The script will:
-   - Install PHP, nginx, Python, Node and cloudflared (arm64)
+   - Install PHP, nginx, Python, Node, cloudflared (arm64) and Tor
    - Download the apps bundle into ~/www/
    - Configure an unprivileged nginx on port 8080 (prefix ~/nginx/)
+   - Configure Tor to run as your user (the packaged tor
+     service is disabled), state in ~/.nodepulse/
    - Generate the RSA node identity in ~/.nodepulse/
    - Install the ~/bin commands and a systemd unit
 
@@ -69,6 +71,20 @@ This mode dies when you close the SSH session, and nothing
 comes back after a reboot or a power cut. Use it once, to see
 that the stack is healthy, then move on.
 
+Options (chosen at every start, no reinstall needed):
+
+    start-server                       cloudflared + gossip (default)
+    start-server tor                   Tor onion service + gossip
+    start-server cloudflared --no-gossip
+    start-server tor --no-gossip
+
+   tor          stable http://<...>.onion URL (open with Tor Browser)
+   --no-gossip  the URL is not announced, no gossip
+
+Node-to-node traffic (announce, gossip, heartbeat) always goes
+through Tor in every mode, so seeds and peers never see the
+Pi's IP.
+
 
 2) SUPERVISED BY SYSTEMD — how a Pi is meant to run
 
@@ -94,6 +110,14 @@ foreground. If cloudflared crashes, that loop retries on its
 own (5 times, 30s..300s backoff). If it gives up entirely,
 Restart=always brings the whole stack back 60 seconds later.
 
+The unit takes the same options from ~/.nodepulse/nodepulse.env
+(created by the installer, never overwritten):
+
+    nano ~/.nodepulse/nodepulse.env      # e.g. NODEPULSE_ARGS="tor"
+    sudo systemctl restart nodepulse
+
+Empty NODEPULSE_ARGS means cloudflared + gossip.
+
 From here on, manage the node through systemd, not ~/bin:
 
     sudo systemctl start nodepulse       # was: start-server
@@ -103,13 +127,14 @@ From here on, manage the node through systemd, not ~/bin:
 
 Two things change once systemd owns the node:
 
-- The tunnel URL is no longer on your screen. It goes to the
-  journal instead:
-      journalctl -u nodepulse -b | grep -i trycloudflare
-- The quick tunnel URL is different after every restart. The
-  node comes back by itself, but at a new public address —
-  which is exactly what the announce to the seeds is for. An
-  old bookmark will not follow it; the Plexum network will.
+- The public URL is no longer on your screen. It goes to the
+  journal instead (or run server-status):
+      journalctl -u nodepulse -b | grep -iE 'trycloudflare|onion'
+- With cloudflared the quick tunnel URL is different after
+  every restart. The node comes back by itself, but at a new
+  public address — which is exactly what the announce to the
+  seeds is for. An old bookmark will not follow it; the Plexum
+  network will. With tor the .onion address stays the same.
 
 
 ------------------------------------------------------------
@@ -118,7 +143,8 @@ Two things change once systemd owns the node:
 
   stop-server      Stop all services
   server-status    Services + SoC temperature, throttling, memory
-  run-looped -12   Restart the whole stack every 12 hours
+  run-looped -12 [tor] [--no-gossip]
+                   Restart the whole stack every 12 hours
 
 stop-server stays useful as an emergency hammer, but under
 systemd you rarely call it: systemctl stop already runs it via
@@ -166,6 +192,12 @@ tunnel exposes it publicly.
     The packaged nginx service is disabled by the installer;
     something else is holding the port.
 
+  Port 9050 already in use / Tor never starts
+    The packaged tor service grabbed the SOCKS port:
+        sudo systemctl disable --now tor tor@default
+    Tor log: ~/tmp/tor-nodepulse.log (server-status shows the
+    bootstrap percentage).
+
   Tunnel keeps crashing
     nodepulse retries 5 times (30s..300s backoff) then stops.
     Under systemd the unit restarts it 60s later on its own;
@@ -192,7 +224,8 @@ tunnel exposes it publicly.
   sudo rm -f /etc/php/*/cgi/conf.d/nodepulse.ini
 
 Deleting ~/.nodepulse/ destroys the node identity: the node
-rejoins the network as a brand new node_id. Back it up first
-if you want to keep it.
+rejoins the network as a brand new node_id. It also holds the
+onion keys (~/.nodepulse/onion/): without them the .onion
+address changes. Back it up first if you want to keep both.
 
 ============================================================

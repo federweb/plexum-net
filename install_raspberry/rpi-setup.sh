@@ -1,8 +1,12 @@
 #!/bin/bash
 
 #============================================================
-# SETUP: PHP + PYTHON + WEB SERVER + CLOUDFLARE TUNNEL
+# SETUP: PHP + PYTHON + WEB SERVER + CLOUDFLARE TUNNEL + TOR
 # For Raspberry Pi OS 64-bit (Debian bookworm+) on Pi 3/4/5
+#
+# Both transports are installed; the choice is made at start time:
+#   start-server [cloudflared|tor] [--no-gossip]
+# (under systemd: NODEPULSE_ARGS in ~/.nodepulse/nodepulse.env)
 #
 # Differences from wsl2-setup.sh:
 #   - runs as a NORMAL user with sudo (not root)
@@ -11,9 +15,12 @@
 #   - cloudflared binary picked by architecture (arm64 / arm)
 #   - no /etc/wsl.conf; boot persistence via systemd unit instead
 #   - apt failures are fatal and logged instead of silenced
+#   - tor runs as the current user (like Termux), not as the packaged
+#     tor.service, which is disabled; state under ~/.nodepulse
+#     (tor/ = DataDirectory, onion/ = onion service keys)
 #
 # PHP FILES: ~/www/
-# START:     start-server
+# START:     start-server [cloudflared|tor] [--no-gossip]
 # STOP:      stop-server
 # STATUS:    server-status
 #============================================================
@@ -40,7 +47,7 @@ warn() { echo -e "${YELLOW}[WARN] $1${NC}"; }
 
 echo ""
 echo "============================================"
-echo "  PHP + CLOUDFLARE SETUP FOR RASPBERRY PI"
+echo "  PHP + CLOUDFLARE + TOR SETUP FOR RASPBERRY PI"
 echo "============================================"
 echo ""
 
@@ -101,6 +108,7 @@ PKGS=(
     curl unzip openssl
     python3 python3-pip
     tmux
+    tor
 )
 
 info "Installing packages: ${PKGS[*]}"
@@ -156,11 +164,20 @@ for bin in php php-cgi curl unzip openssl python3 tmux node npm; do
     command -v "$bin" >/dev/null 2>&1 || fail "Missing binary after install: $bin (see $APT_LOG)"
 done
 
+# tor lives in /usr/bin (/usr/sbin on older releases)
+TOR_BIN="$(command -v tor 2>/dev/null)"
+[ -z "$TOR_BIN" ] && [ -x /usr/sbin/tor ] && TOR_BIN="/usr/sbin/tor"
+[ -z "$TOR_BIN" ] && fail "tor binary not found (see $APT_LOG)"
+
+# Node-to-node traffic goes through Tor via PHP's curl extension
+# (CURLOPT_PROXY): without it gossip and heartbeat requests are skipped.
+php -m 2>/dev/null | grep -qix curl || fail "PHP curl extension missing (php -m): required for the Tor proxy"
+
 # nginx lives in /usr/sbin, which is not on a normal user's PATH on Debian
 NGINX_BIN="$(command -v nginx 2>/dev/null)"
 [ -z "$NGINX_BIN" ] && [ -x /usr/sbin/nginx ] && NGINX_BIN="/usr/sbin/nginx"
 [ -z "$NGINX_BIN" ] && fail "nginx binary not found"
-ok "Binaries verified (nginx: $NGINX_BIN)"
+ok "Binaries verified (nginx: $NGINX_BIN, tor: $TOR_BIN, php-curl)"
 
 if ! "$NGINX_BIN" -V 2>&1 | grep -q -- '--with-http_auth_request_module'; then
     warn "This nginx lacks http_auth_request_module — PulseTerminal (/cli/) will not be gated."
@@ -185,9 +202,25 @@ info "Disabling the system-wide nginx service..."
 sudo systemctl disable --now nginx > /dev/null 2>&1
 ok "System nginx service disabled (our instance runs unprivileged on :8080)"
 
-# 3b. Port 8080 must be free
-if command -v ss >/dev/null 2>&1 && ss -ltn 2>/dev/null | grep -q ':8080 '; then
-    fail "Port 8080 is already in use — free it before continuing (ss -ltnp | grep 8080)"
+# 3a. DISABLE THE DISTRO TOR SERVICE
+# Installing the tor package enables and starts tor.service (tor@default,
+# user debian-tor) on SOCKS 127.0.0.1:9050. Our own instance, started by
+# ~/bin/nodepulse as the current user, needs that port: the packaged
+# one must go, exactly like the packaged nginx.
+info "Disabling the system-wide tor service..."
+sudo systemctl disable --now tor.service tor@default.service > /dev/null 2>&1
+sleep 1
+ok "System tor service disabled (our instance runs as $(id -un) on :9050)"
+
+# 3b. Ports 8080 (http), 8091 (onion target) and 9050 (Tor SOCKS) must be free.
+# The onion target is 8091, not 8081 as on WSL2/Termux: on a Pi, 8081 is
+# commonly taken by other local services (e.g. a Nitter container).
+if command -v ss >/dev/null 2>&1; then
+    for port in 8080 8091 9050; do
+        if ss -ltn 2>/dev/null | grep -q ":$port "; then
+            fail "Port $port is already in use — free it before continuing (ss -ltnp | grep $port)"
+        fi
+    done
 fi
 
 # 4. CLOUDFLARED (architecture-matched Linux binary)
@@ -269,8 +302,17 @@ http {
     sendfile on;
     keepalive_timeout 65;
 
+    # Requests arriving on the onion listener are tagged for PHP as
+    # \$_SERVER['NP_VIA_TOR'] (a fastcgi param: the client cannot forge it).
+    map \$server_port \$np_via_tor {
+        8091    1;
+        default "";
+    }
+
     server {
         listen 8080;
+        # Tor onion service target (start-server tor). Loopback only.
+        listen 127.0.0.1:8091;
         server_name localhost;
         # Behind cloudflared: emit relative Location headers so the internal
         # port never leaks into redirects (e.g. /beacon -> :8080/beacon/).
@@ -290,6 +332,7 @@ http {
             fastcgi_pass_request_body off;
             fastcgi_param CONTENT_LENGTH "";
             include /etc/nginx/fastcgi_params;
+            fastcgi_param NP_VIA_TOR \$np_via_tor;
         }
 
         # PulseTerminal WebSocket proxy, gated by auth_gate
@@ -334,6 +377,7 @@ http {
             fastcgi_index index.php;
             fastcgi_param SCRIPT_FILENAME \$document_root\$fastcgi_script_name;
             include /etc/nginx/fastcgi_params;
+            fastcgi_param NP_VIA_TOR \$np_via_tor;
         }
     }
 }
@@ -344,7 +388,47 @@ echo "$NGINX_BIN" > "$HOME/.nginx-bin"
 
 "$NGINX_BIN" -t -c "$NGINX_PREFIX_ABS/nginx.conf" -p "$NGINX_PREFIX_ABS/" > /dev/null 2>&1 \
     || { "$NGINX_BIN" -t -c "$NGINX_PREFIX_ABS/nginx.conf" -p "$NGINX_PREFIX_ABS/"; fail "nginx config test failed"; }
-ok "nginx configured (port 8080, /cli/ -> 7681, prefix ~/nginx)"
+ok "nginx configured (port 8080, onion 127.0.0.1:8091, /cli/ -> 7681, prefix ~/nginx)"
+
+# 7b. CONFIGURE TOR (unprivileged, state under ~/.nodepulse)
+# One tor instance, started by ~/bin/nodepulse as the current user:
+#  - always: SOCKS 127.0.0.1:9050 for outbound node-to-node traffic
+#  - 'start-server tor' only: onion service -> 127.0.0.1:8091,
+#    added on the command line (HiddenServiceDir ~/.nodepulse/onion)
+# All tor state lives under ~/.nodepulse: one backup keeps the identity
+# and the onion address (onion/hs_ed25519_secret_key).
+info "Configuring tor..."
+NP_DIR="$HOME/.nodepulse"
+TOR_RC="$NP_DIR/torrc-nodepulse"
+mkdir -p "$NP_DIR"
+mkdir -p -m 700 "$NP_DIR/tor"
+chmod 700 "$NP_DIR/tor"
+NP_DIR_ABS="$(realpath "$NP_DIR")"
+TMP_DIR_ABS="$(realpath "$TMP_DIR")"
+cat > "$TOR_RC" << TORRC
+# NodePulse — Tor configuration (written by rpi-setup.sh)
+# Started by ~/bin/nodepulse:  tor -f $NP_DIR_ABS/torrc-nodepulse [onion options]
+DataDirectory $NP_DIR_ABS/tor
+RunAsDaemon 1
+Log notice file $TMP_DIR_ABS/tor-nodepulse.log
+SocksPort 127.0.0.1:9050
+TORRC
+"$TOR_BIN" --verify-config -f "$TOR_RC" > /dev/null 2>&1 \
+    || { "$TOR_BIN" --verify-config -f "$TOR_RC"; fail "Invalid tor configuration ($TOR_RC)"; }
+ok "tor configured (SOCKS 127.0.0.1:9050, onion on demand, state in ~/.nodepulse)"
+
+# Options for the systemd unit (EnvironmentFile). Never overwritten:
+# it holds the user's choice of transport.
+if [ ! -f "$NP_DIR/nodepulse.env" ]; then
+    cat > "$NP_DIR/nodepulse.env" << 'NPENV'
+# NodePulse — start options for the systemd unit (nodepulse.service)
+# Same options as start-server:  [cloudflared|tor] [--no-gossip]
+# Empty = cloudflared + gossip. Apply with: sudo systemctl restart nodepulse
+#   NODEPULSE_ARGS="tor"
+#   NODEPULSE_ARGS="tor --no-gossip"
+NODEPULSE_ARGS=""
+NPENV
+fi
 
 # 8. TEST nginx + php-cgi
 info "Testing nginx + php-cgi..."
@@ -362,13 +446,14 @@ sleep 1
 sleep 2
 
 PHPTEST=$(curl -s http://127.0.0.1:8080/_phptest.php 2>/dev/null)
-if [ "$PHPTEST" = "PHP_OK" ]; then
+PHPTEST_TOR=$(curl -s http://127.0.0.1:8091/_phptest.php 2>/dev/null)
+if [ "$PHPTEST" = "PHP_OK" ] && [ "$PHPTEST_TOR" = "PHP_OK" ]; then
     echo "nginx" > "$MODE_FILE"
-    ok "nginx + php-cgi works!"
+    ok "nginx + php-cgi works! (:8080 and onion :8091)"
 else
     echo "--- nginx error log ---"
     tail -n 10 "$NGINX_PREFIX/logs/error.log" 2>/dev/null
-    fail "PHP execution failed (HTTP: $(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/_phptest.php))"
+    fail "PHP execution failed (:8080 HTTP $(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/_phptest.php), :8091 HTTP $(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8091/_phptest.php))"
 fi
 
 "$NGINX_BIN" -s stop -c "$NGINX_PREFIX_ABS/nginx.conf" -p "$NGINX_PREFIX_ABS/" 2>/dev/null
@@ -434,7 +519,17 @@ if [ ! -f "$NP_IDENTITY/private.pem" ]; then
                 'ttl_hours'              => 24,
                 'serve_downloads'        => true,
                 'auto_update'            => true,
-                'log_level'              => 'info'
+                'log_level'              => 'info',
+                // node-to-node traffic always through Tor (see start-server)
+                'proxy'                  => 'socks5h://127.0.0.1:9050',
+                'maintenance_interval_sec' => 600,
+                // every Tor client reaches nginx as 127.0.0.1: shared quota
+                'rate_limits'            => array(
+                    'announce'    => array(20, 3600),
+                    'publish_url' => array(100, 3600),
+                    'heartbeat'   => array(500, 3600),
+                    'gossip'      => array(250, 3600)
+                )
             );
             file_put_contents('$WWW_DIR/nodepulse/node_config.json', json_encode(\$cfg, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
         "
@@ -569,19 +664,24 @@ echo "============================================"
 echo ""
 echo "  NodePulse identity:"
 echo "    node_id  — $(cat "$HOME/.nodepulse/node_id" 2>/dev/null)"
-echo "    keys     — ~/.nodepulse/"
+echo "    keys     — ~/.nodepulse/ (also Tor state + onion keys: back it up)"
 echo ""
 echo "  PHP files: ~/www/"
 echo "  nginx:     unprivileged, prefix ~/nginx/ (logs in ~/nginx/logs/)"
 echo ""
 echo "  Commands:"
-echo "    start-server   — Start nginx + PHP + Cloudflare tunnel"
-echo "    stop-server    — Stop everything"
-echo "    server-status  — Check service status"
+echo "    start-server                  — nginx + PHP + Cloudflare tunnel + gossip"
+echo "    start-server tor              — same, published as a Tor onion service"
+echo "    start-server ... --no-gossip  — serve only, URL not announced"
+echo "    stop-server                   — Stop everything"
+echo "    server-status                 — Check service status"
+echo ""
+echo "  Node-to-node traffic always goes through Tor (SOCKS 127.0.0.1:9050)."
 echo ""
 echo "  Run at boot (recommended on a Pi):"
 echo "    sudo systemctl enable --now nodepulse"
-echo "    journalctl -u nodepulse -f      # follow the tunnel URL"
+echo "    journalctl -u nodepulse -f      # follow the public URL"
+echo "  Transport under systemd: NODEPULSE_ARGS in ~/.nodepulse/nodepulse.env"
 echo ""
 echo "  Open a NEW shell (or: source ~/.bashrc) so ~/bin is on PATH."
 echo ""

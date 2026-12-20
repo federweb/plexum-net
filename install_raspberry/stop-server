@@ -2,7 +2,7 @@
 
 #============================================================
 # stop-server (Raspberry Pi)
-# Stops every service: nginx, php-cgi, cloudflared,
+# Stops every service: nginx, php-cgi, cloudflared, tor,
 # nodepulse loop, maintenance daemon, PulseTerminal, PeerServer.
 #
 # Every pkill is scoped to the current user: a Pi is a shared,
@@ -24,7 +24,7 @@ echo "[...] Stopping all services..."
 pkill -u "$UID_SELF" php-cgi 2>/dev/null
 pm2 stop peerserver 2>/dev/null
 
-# Kill nodepulse tunnel loop
+# Kill nodepulse loop (its trap also stops tor + maintenance daemon)
 NP_LOOP_PID_FILE="$HOME/tmp/.np_loop_pid"
 if [ -f "$NP_LOOP_PID_FILE" ]; then
     NP_PID=$(cat "$NP_LOOP_PID_FILE")
@@ -46,8 +46,10 @@ if [ -f "$MAINT_PID_FILE" ]; then
 fi
 
 pkill -u "$UID_SELF" cloudflared 2>/dev/null
+# Only the tor instance started by nodepulse (never the packaged tor.service)
+pkill -u "$UID_SELF" -f "tor -f $HOME/.nodepulse/torrc-nodepulse" 2>/dev/null
 pkill -u "$UID_SELF" -f "www/cli/server.py" 2>/dev/null
-rm -f ~/tmp/php.socket* 2>/dev/null
+rm -f ~/tmp/php.socket* ~/tmp/.np_mode ~/tmp/.np_url 2>/dev/null
 
 # nginx -s stop is asynchronous; if the master ignored it, take it down by pid
 sleep 1

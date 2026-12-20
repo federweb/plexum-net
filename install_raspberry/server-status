@@ -8,9 +8,21 @@
 #============================================================
 
 UID_SELF="$(id -u)"
+TOR_RC="$HOME/.nodepulse/torrc-nodepulse"
+TOR_LOG="$HOME/tmp/tor-nodepulse.log"
 
 echo ""
 echo "=== SERVICE STATUS (NodePulse Raspberry Pi) ==="
+echo ""
+
+if [ -f "$HOME/tmp/.np_mode" ]; then
+    read -r MODE_TRANSPORT MODE_GOSSIP < "$HOME/tmp/.np_mode"
+    [ "$MODE_GOSSIP" = "--no-gossip" ] && MODE_GOSSIP="off" || MODE_GOSSIP="on"
+    echo "Transport:   $MODE_TRANSPORT (gossip $MODE_GOSSIP)"
+else
+    echo "Transport:   - (server not started)"
+fi
+echo "Public URL:  $(cat "$HOME/tmp/.np_url" 2>/dev/null || echo '-')"
 echo ""
 
 if pgrep -u "$UID_SELF" -x nginx > /dev/null; then
@@ -29,6 +41,21 @@ if pgrep -u "$UID_SELF" -x cloudflared > /dev/null; then
     echo "Cloudflared: RUNNING"
 else
     echo "Cloudflared: STOPPED"
+fi
+
+if pgrep -u "$UID_SELF" -f "tor -f $TOR_RC" > /dev/null; then
+    BOOT=$(grep -oP 'Bootstrapped \K[0-9]+%' "$TOR_LOG" 2>/dev/null | tail -n 1)
+    if pgrep -u "$UID_SELF" -f "tor -f $TOR_RC.*HiddenServiceDir" > /dev/null; then
+        echo "Tor:         RUNNING (bootstrap ${BOOT:-?}, SOCKS + onion service)"
+    else
+        echo "Tor:         RUNNING (bootstrap ${BOOT:-?}, SOCKS only)"
+    fi
+else
+    echo "Tor:         STOPPED"
+fi
+if systemctl is-active --quiet tor 2>/dev/null; then
+    echo "             [WARN] packaged tor.service is active and competes for :9050"
+    echo "                    sudo systemctl disable --now tor"
 fi
 
 
@@ -82,5 +109,8 @@ echo ""
 echo "PHP files:   ~/www/"
 echo "nginx logs:  ~/nginx/logs/"
 echo "Node ID:     $(cat "$HOME/.nodepulse/node_id" 2>/dev/null || echo 'not generated')"
-echo "Gossip log:  ~/.nodepulse/gossip.log"
+ONION=$(tr -d '[:space:]' 2>/dev/null < "$HOME/.nodepulse/onion/hostname")
+echo "Onion:       ${ONION:-not generated yet (first 'start-server tor')}"
+echo "Tor log:     ~/tmp/tor-nodepulse.log"
+echo "Gossip log:  ~/www/nodepulse/data/logs/maintenance.log"
 echo ""
