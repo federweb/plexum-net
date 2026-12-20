@@ -40,8 +40,10 @@ function np_sa_files() {
 function np_maybe_selfannounce() {
     $files = np_sa_files();
 
-    // Only run for domain seeds (identity/ folder must exist)
-    if (!is_dir($files['identity_dir'])) {
+    // Only run for domain seeds: they carry identity/private.pem.
+    // The identity/ folder alone is not enough — it ships with every
+    // node (it holds an .htaccess), tunnel nodes included.
+    if (!file_exists($files['identity_dir'] . 'private.pem')) {
         return;
     }
 
