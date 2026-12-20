@@ -78,9 +78,7 @@ done
 SEEDS=(
     "https://www.plexum.net/nodepulse"
     "https://www.paraplant.com/nodepulse"
-    "https://www.precisiongarage.it/nodepulse"
     "https://www.vertechsystem.com/nodepulse"
-    "https://www.cdtel.it/nodepulse"
 )
 
 # ---- Load identity ----
