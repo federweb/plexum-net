@@ -60,17 +60,63 @@ function np_maybe_maintenance() {
         mkdir($data_dir, 0755, true);
     }
 
-    if (file_exists($last_file)) {
-        $last_ts = (int)trim(file_get_contents($last_file));
-        if (($now - $last_ts) < $interval) {
-            return; // Not yet time
-        }
+    $slot = np_maint_claim_slot($last_file, $interval, $now);
+    if ($slot === false) {
+        return; // Not yet time, or another cycle is claiming/running
     }
 
-    // Write timestamp BEFORE running to prevent concurrent triggers
-    file_put_contents($last_file, (string)$now, LOCK_EX);
-
     np_run_maintenance_cycle();
+    np_maint_release_slot($slot);
+}
+
+/**
+ * Atomically check-and-update the maintenance timestamp file, and keep
+ * it locked for the whole cycle.
+ * The read, the interval check and the write all happen under one
+ * exclusive flock, so concurrent requests cannot all pass the check.
+ * The lock is then held until np_maint_release_slot(): a cycle can last
+ * longer than the interval on a slow host, and without it a new cycle
+ * would start while the previous one is still gossiping.
+ * Non-blocking: if the lock is busy this caller just backs off. A crashed
+ * PHP process releases its flock automatically, so nothing stays stuck.
+ *
+ * @param string $file     Timestamp file path
+ * @param int    $interval Minimum seconds between runs (0 = no interval check)
+ * @param int    $now      Current unix time
+ * @return resource|false  Locked handle if the caller won and must run
+ */
+function np_maint_claim_slot($file, $interval, $now) {
+    $fp = @fopen($file, 'c+');
+    if ($fp === false) {
+        return false;
+    }
+    if (!flock($fp, LOCK_EX | LOCK_NB)) {
+        fclose($fp);
+        return false;
+    }
+
+    $last_ts = (int)trim(stream_get_contents($fp));
+    if ($last_ts > 0 && ($now - $last_ts) < $interval) {
+        flock($fp, LOCK_UN);
+        fclose($fp);
+        return false;
+    }
+
+    ftruncate($fp, 0);
+    rewind($fp);
+    fwrite($fp, (string)$now);
+    fflush($fp);
+    return $fp;
+}
+
+/**
+ * Release the lock taken by np_maint_claim_slot().
+ *
+ * @param resource $fp
+ */
+function np_maint_release_slot($fp) {
+    flock($fp, LOCK_UN);
+    fclose($fp);
 }
 
 // ============================================================
@@ -257,7 +303,7 @@ function np_do_gossip($target, $node_id, $local_dir, $local_peers) {
 
 /**
  * Send heartbeats to N random peers.
- * Reads private key from ~/.nodepulse/ for signing.
+ * Reads private key from nodepulse/identity/ (domain seeds) or ~/.nodepulse/ for signing.
  *
  * @param array  $peers    Array of peer entries
  * @param string $node_id  Our node_id
@@ -285,18 +331,25 @@ function np_send_heartbeats($peers, $node_id, $count) {
     shuffle($candidates);
     $selected = array_slice($candidates, 0, $count);
 
-    // Find private key
+    // Find private key: domain seeds keep it in nodepulse/identity/
+    // (same key selfannounce.php signs with), tunnel nodes in ~/.nodepulse/
+    $key_candidates = array(__DIR__ . '/identity/private.pem');
     $home = getenv('HOME');
     if (empty($home) && isset($_SERVER['HOME'])) {
         $home = $_SERVER['HOME'];
     }
-    if (empty($home)) {
-        np_maint_log('WARN', 'Cannot determine HOME for private key');
-        return;
+    if (!empty($home)) {
+        $key_candidates[] = $home . '/.nodepulse/private.pem';
     }
-    $privkey_path = $home . '/.nodepulse/private.pem';
-    if (!file_exists($privkey_path)) {
-        np_maint_log('WARN', 'No private key found at ' . $privkey_path);
+    $privkey_path = '';
+    foreach ($key_candidates as $candidate) {
+        if (file_exists($candidate)) {
+            $privkey_path = $candidate;
+            break;
+        }
+    }
+    if ($privkey_path === '') {
+        np_maint_log('WARN', 'No private key found (looked in: ' . implode(', ', $key_candidates) . ')');
         return;
     }
     $privkey_pem = file_get_contents($privkey_path);
@@ -593,7 +646,14 @@ if (php_sapi_name() === 'cli' && isset($argv[0]) && realpath($argv[0]) === realp
     if (!is_dir($data_dir)) {
         mkdir($data_dir, 0755, true);
     }
-    // Update timestamp to prevent concurrent lazy cron
-    file_put_contents($files['last_maint'], (string)time(), LOCK_EX);
+    // Ignore the interval (CLI runs on demand) but never overlap a cycle
+    // already running from the lazy cron; the claim also updates the
+    // timestamp so the lazy cron does not fire right after.
+    $slot = np_maint_claim_slot($files['last_maint'], 0, time());
+    if ($slot === false) {
+        np_maint_log('INFO', 'Maintenance cycle already running, skipping');
+        exit(0);
+    }
     np_run_maintenance_cycle();
+    np_maint_release_slot($slot);
 }

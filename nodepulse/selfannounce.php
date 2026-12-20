@@ -61,17 +61,47 @@ function np_maybe_selfannounce() {
         mkdir($data_dir, 0755, true);
     }
 
-    if (file_exists($last_file)) {
-        $last_ts = (int)trim(file_get_contents($last_file));
-        if (($now - $last_ts) < $interval) {
-            return; // Not yet time
-        }
+    if (!np_sa_claim_slot($last_file, $interval, $now)) {
+        return; // Not yet time, or another request just claimed this slot
     }
 
-    // Write timestamp BEFORE running to prevent concurrent triggers
-    file_put_contents($last_file, (string)$now, LOCK_EX);
-
     np_run_selfannounce();
+}
+
+/**
+ * Atomically check-and-update the self-announce timestamp file.
+ * Read, interval check and write happen under one exclusive flock, so
+ * concurrent requests cannot all pass the check. Non-blocking: a request
+ * that finds the lock held backs off (the holder is claiming the slot).
+ *
+ * @param string $file     Timestamp file path
+ * @param int    $interval Minimum seconds between runs
+ * @param int    $now      Current unix time
+ * @return bool  true if the caller won the slot and must run
+ */
+function np_sa_claim_slot($file, $interval, $now) {
+    $fp = @fopen($file, 'c+');
+    if ($fp === false) {
+        return false;
+    }
+    if (!flock($fp, LOCK_EX | LOCK_NB)) {
+        fclose($fp);
+        return false;
+    }
+
+    $last_ts = (int)trim(stream_get_contents($fp));
+    $claimed = ($last_ts <= 0 || ($now - $last_ts) >= $interval);
+
+    if ($claimed) {
+        ftruncate($fp, 0);
+        rewind($fp);
+        fwrite($fp, (string)$now);
+        fflush($fp);
+    }
+
+    flock($fp, LOCK_UN);
+    fclose($fp);
+    return $claimed;
 }
 
 // ============================================================
@@ -201,8 +231,15 @@ function np_run_selfannounce() {
         }
     }
 
-    // Deduplicate
-    $targets = array_values(array_unique($targets));
+    // Deduplicate, and drop targets this node cannot reach (.onion without
+    // a Tor proxy) so they don't take one of the 8 slots just to fail
+    $reachable = array();
+    foreach (array_unique($targets) as $t) {
+        if (np_url_reachable($t)) {
+            $reachable[] = $t;
+        }
+    }
+    $targets = $reachable;
 
     if (empty($targets)) {
         np_sa_log('WARN', 'No announce targets available');

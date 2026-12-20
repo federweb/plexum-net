@@ -14,18 +14,20 @@
 require_once __DIR__ . '/verify.php';
 
 // ============================================================
-// CONFIGURATION
+// CONFIGURATION (scope-safe: no globals, uses __DIR__ directly)
 // ============================================================
 
-$NP_SA_DIR   = __DIR__;
-$NP_SA_FILES = array(
-    'node_identity' => $NP_SA_DIR . '/node_identity.json',
-    'node_config'   => $NP_SA_DIR . '/node_config.json',
-    'seeds_origin'  => $NP_SA_DIR . '/seeds_origin.json',
-    'peers_online'  => $NP_SA_DIR . '/peers_online.json',
-    'identity_dir'  => $NP_SA_DIR . '/identity/',
-    'last_sa'       => $NP_SA_DIR . '/data/.last_selfannounce',
-);
+function np_sa_files() {
+    $dir = __DIR__;
+    return array(
+        'node_identity' => $dir . '/node_identity.json',
+        'node_config'   => $dir . '/node_config.json',
+        'seeds_origin'  => $dir . '/seeds_origin.json',
+        'peers_online'  => $dir . '/peers_online.json',
+        'identity_dir'  => $dir . '/identity/',
+        'last_sa'       => $dir . '/data/.last_selfannounce',
+    );
+}
 
 // ============================================================
 // LAZY CRON ENTRY POINT (called from api.php / gossip.php)
@@ -36,19 +38,21 @@ $NP_SA_FILES = array(
  * If so, run a full announce cycle.
  */
 function np_maybe_selfannounce() {
-    global $NP_SA_FILES;
+    $files = np_sa_files();
 
-    // Only run for domain seeds (identity/ folder must exist)
-    if (!is_dir($NP_SA_FILES['identity_dir'])) {
+    // Only run for domain seeds: they carry identity/private.pem.
+    // The identity/ folder alone is not enough — it ships with every
+    // node (it holds an .htaccess), tunnel nodes included.
+    if (!file_exists($files['identity_dir'] . 'private.pem')) {
         return;
     }
 
-    $config = np_read_json($NP_SA_FILES['node_config']);
+    $config = np_read_json($files['node_config']);
     $interval = ($config && isset($config['selfannounce_interval_sec']))
         ? (int)$config['selfannounce_interval_sec']
         : 1800; // 30 minutes default
 
-    $last_file = $NP_SA_FILES['last_sa'];
+    $last_file = $files['last_sa'];
     $now = time();
 
     // Ensure data dir exists
@@ -57,17 +61,47 @@ function np_maybe_selfannounce() {
         mkdir($data_dir, 0755, true);
     }
 
-    if (file_exists($last_file)) {
-        $last_ts = (int)trim(file_get_contents($last_file));
-        if (($now - $last_ts) < $interval) {
-            return; // Not yet time
-        }
+    if (!np_sa_claim_slot($last_file, $interval, $now)) {
+        return; // Not yet time, or another request just claimed this slot
     }
 
-    // Write timestamp BEFORE running to prevent concurrent triggers
-    file_put_contents($last_file, (string)$now, LOCK_EX);
-
     np_run_selfannounce();
+}
+
+/**
+ * Atomically check-and-update the self-announce timestamp file.
+ * Read, interval check and write happen under one exclusive flock, so
+ * concurrent requests cannot all pass the check. Non-blocking: a request
+ * that finds the lock held backs off (the holder is claiming the slot).
+ *
+ * @param string $file     Timestamp file path
+ * @param int    $interval Minimum seconds between runs
+ * @param int    $now      Current unix time
+ * @return bool  true if the caller won the slot and must run
+ */
+function np_sa_claim_slot($file, $interval, $now) {
+    $fp = @fopen($file, 'c+');
+    if ($fp === false) {
+        return false;
+    }
+    if (!flock($fp, LOCK_EX | LOCK_NB)) {
+        fclose($fp);
+        return false;
+    }
+
+    $last_ts = (int)trim(stream_get_contents($fp));
+    $claimed = ($last_ts <= 0 || ($now - $last_ts) >= $interval);
+
+    if ($claimed) {
+        ftruncate($fp, 0);
+        rewind($fp);
+        fwrite($fp, (string)$now);
+        fflush($fp);
+    }
+
+    flock($fp, LOCK_UN);
+    fclose($fp);
+    return $claimed;
 }
 
 // ============================================================
@@ -75,10 +109,10 @@ function np_maybe_selfannounce() {
 // ============================================================
 
 function np_run_selfannounce() {
-    global $NP_SA_FILES;
+    $files = np_sa_files();
 
     // Load identity
-    $identity = np_read_json($NP_SA_FILES['node_identity']);
+    $identity = np_read_json($files['node_identity']);
     if (!$identity || !isset($identity['node_id'])) {
         np_sa_log('ERROR', 'No node identity found');
         return;
@@ -87,7 +121,7 @@ function np_run_selfannounce() {
     $node_id = $identity['node_id'];
 
     // Read private key from identity/ subfolder
-    $privkey_path = $NP_SA_FILES['identity_dir'] . 'private.pem';
+    $privkey_path = $files['identity_dir'] . 'private.pem';
     if (!file_exists($privkey_path)) {
         np_sa_log('ERROR', 'No private key at ' . $privkey_path);
         return;
@@ -100,7 +134,7 @@ function np_run_selfannounce() {
     }
 
     // Read public key
-    $pubkey_path = $NP_SA_FILES['identity_dir'] . 'public.pem';
+    $pubkey_path = $files['identity_dir'] . 'public.pem';
     if (!file_exists($pubkey_path)) {
         np_sa_log('ERROR', 'No public key at ' . $pubkey_path);
         if (PHP_VERSION_ID < 80000) {
@@ -111,7 +145,7 @@ function np_run_selfannounce() {
     $pubkey_pem = file_get_contents($pubkey_path);
 
     // Determine own URL
-    $config = np_read_json($NP_SA_FILES['node_config']);
+    $config = np_read_json($files['node_config']);
     $own_url = '';
     if ($config && isset($config['domain_url'])) {
         $own_url = $config['domain_url'];
@@ -170,7 +204,7 @@ function np_run_selfannounce() {
     $targets = array();
 
     // Seeds from seeds_origin.json
-    $seeds = np_read_json($NP_SA_FILES['seeds_origin']);
+    $seeds = np_read_json($files['seeds_origin']);
     if ($seeds && isset($seeds['seeds']) && is_array($seeds['seeds'])) {
         foreach ($seeds['seeds'] as $s) {
             if (isset($s['url']) && !empty($s['url'])) {
@@ -184,7 +218,7 @@ function np_run_selfannounce() {
     }
 
     // Peers from peers_online.json
-    $peers = np_read_json($NP_SA_FILES['peers_online']);
+    $peers = np_read_json($files['peers_online']);
     if ($peers && isset($peers['peers']) && is_array($peers['peers'])) {
         foreach ($peers['peers'] as $p) {
             if (isset($p['url']) && !empty($p['url'])) {
@@ -197,8 +231,15 @@ function np_run_selfannounce() {
         }
     }
 
-    // Deduplicate
-    $targets = array_values(array_unique($targets));
+    // Deduplicate, and drop targets this node cannot reach (.onion without
+    // a Tor proxy) so they don't take one of the 8 slots just to fail
+    $reachable = array();
+    foreach (array_unique($targets) as $t) {
+        if (np_url_reachable($t)) {
+            $reachable[] = $t;
+        }
+    }
+    $targets = $reachable;
 
     if (empty($targets)) {
         np_sa_log('WARN', 'No announce targets available');
@@ -248,9 +289,8 @@ function np_run_selfannounce() {
  * @return string|null     Response body, or null on failure
  */
 function np_sa_http_post($url, $body, $timeout) {
-    // Domain seeds have no Tor proxy: skip .onion peers they cannot reach.
-    // Guarded so an older verify.php (without the helper) keeps working.
-    if (function_exists('np_url_reachable') && !np_url_reachable($url)) {
+    $proxy = np_outbound_proxy();
+    if (!np_url_reachable($url)) {
         return null;
     }
 
@@ -260,8 +300,14 @@ function np_sa_http_post($url, $body, $timeout) {
         curl_setopt($ch, CURLOPT_POSTFIELDS, $body);
         curl_setopt($ch, CURLOPT_HTTPHEADER, array('Content-Type: application/json'));
         curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-        curl_setopt($ch, CURLOPT_TIMEOUT, $timeout);
-        curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 5);
+        if ($proxy !== '') {
+            curl_setopt($ch, CURLOPT_PROXY, $proxy);
+            curl_setopt($ch, CURLOPT_TIMEOUT, max($timeout, 60));
+            curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 30);
+        } else {
+            curl_setopt($ch, CURLOPT_TIMEOUT, $timeout);
+            curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 5);
+        }
         curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
         $result = curl_exec($ch);
         $code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
@@ -270,6 +316,11 @@ function np_sa_http_post($url, $body, $timeout) {
             return null;
         }
         return $result;
+    }
+
+    // The stream fallback cannot speak SOCKS: never leak a direct connection
+    if ($proxy !== '') {
+        return null;
     }
 
     // Fallback: file_get_contents with stream context
