@@ -114,12 +114,6 @@ if [ "$TRANSPORT" = "tor" ] && [ "$PHPTEST_TOR" != "PHP_OK" ]; then
 fi
 echo "[OK] nginx + php-cgi running on port 8080"
 
-# Start terminal daemon (PHP legacy)
-echo "[...] Starting terminal daemon..."
-pkill -f "terminal/daemon" 2>/dev/null
-sleep 1
-php -d opcache.enable=0 ~/www/terminal/daemon.php > ~/tmp/terminal-daemon.log 2>&1 &
-echo "[OK] Terminal daemon started (log: ~/tmp/terminal-daemon.log)"
 
 # Start PulseTerminal (Python WebSocket + tmux)
 if [ -f ~/www/cli/server.py ]; then

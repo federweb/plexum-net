@@ -46,7 +46,6 @@ if [ -f "$MAINT_PID_FILE" ]; then
 fi
 
 pkill -u "$UID_SELF" cloudflared 2>/dev/null
-pkill -u "$UID_SELF" -f "terminal/daemon" 2>/dev/null
 pkill -u "$UID_SELF" -f "www/cli/server.py" 2>/dev/null
 rm -f ~/tmp/php.socket* 2>/dev/null
 

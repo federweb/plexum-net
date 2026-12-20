@@ -536,8 +536,8 @@ for f in cli-auth.php cli-login.php; do
 done
 ok "PulseTerminal ready (~/www/cli/, gated via auth_gate, nginx -> /cli/)"
 
-# 13. TERMINAL SESSION DIRECTORIES
-mkdir -p "$TMP_DIR/.terminal" "$TMP_DIR/.sessions"
+# 13. SESSION DIRECTORY (av_stream)
+mkdir -p "$TMP_DIR/.sessions"
 
 # 14. PATH
 if ! grep -q 'export PATH="$HOME/bin:$PATH"' "$HOME/.bashrc" 2>/dev/null; then

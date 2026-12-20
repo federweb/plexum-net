@@ -36,7 +36,6 @@ fi
 pkill cloudflared 2>/dev/null
 # Only the tor instance started by nodepulse
 pkill -f "tor -f /etc/tor/torrc-nodepulse" 2>/dev/null
-pkill -f "terminal/daemon" 2>/dev/null
 pkill -f "www/cli/server.py" 2>/dev/null
 rm -f ~/tmp/php.socket* ~/tmp/.np_mode ~/tmp/.np_url 2>/dev/null
 

@@ -36,7 +36,6 @@ else
     "$NGINX_BIN" -s stop -c "$NGINX_CONF" -p "$NGINX_PREFIX/" 2>/dev/null
     pkill -u "$(id -u)" php-cgi 2>/dev/null
     pkill -u "$(id -u)" cloudflared 2>/dev/null
-    pkill -u "$(id -u)" -f "terminal/daemon" 2>/dev/null
     pkill -u "$(id -u)" -f "www/cli/server.py" 2>/dev/null
 fi
 sleep 1
@@ -66,12 +65,6 @@ fi
 rm -f ~/www/_phptest.php
 echo "[OK] nginx + php-cgi running on port 8080"
 
-# Start terminal daemon (PHP legacy)
-echo "[...] Starting terminal daemon..."
-pkill -u "$(id -u)" -f "terminal/daemon" 2>/dev/null
-sleep 1
-php -d opcache.enable=0 ~/www/terminal/daemon.php > ~/tmp/terminal-daemon.log 2>&1 &
-echo "[OK] Terminal daemon started (log: ~/tmp/terminal-daemon.log)"
 
 # Start PulseTerminal (Python WebSocket + tmux)
 if [ -f ~/www/cli/server.py ]; then

@@ -36,7 +36,6 @@ else
     nginx -c "$NGINX_CONF" -s stop 2>/dev/null
     pkill -f "php-cgi" 2>/dev/null
     pkill cloudflared 2>/dev/null
-    pkill -f "terminal/daemon" 2>/dev/null
     pkill -f "www/cli/server.py" 2>/dev/null
 fi
 rm -f ~/tmp/php.socket* 2>/dev/null
@@ -63,12 +62,6 @@ if [ "$PHPTEST" != "PHP_OK" ]; then
 fi
 rm -f ~/www/_phptest.php
 
-# Terminal daemon (PHP CLI)
-echo "[...] Starting terminal daemon..."
-pkill -f "terminal/daemon" 2>/dev/null
-sleep 1
-php ~/www/terminal/daemon.php > ~/tmp/terminal-daemon.log 2>&1 &
-echo "[OK] Terminal daemon started (log: ~/tmp/terminal-daemon.log)"
 
 # PulseTerminal (Python WebSocket server behind nginx /cli/ proxy)
 if [ -f ~/www/cli/server.py ]; then

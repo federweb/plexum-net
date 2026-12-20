@@ -35,11 +35,6 @@ else
     echo "Cloudflared: STOPPED"
 fi
 
-if pgrep -f "terminal/daemon" > /dev/null; then
-    echo "Terminal:    RUNNING"
-else
-    echo "Terminal:    STOPPED"
-fi
 
 if pgrep -f "www/cli/server.py" > /dev/null; then
     echo "PulseTerm:   RUNNING (:7681 loopback, tmux=pulse)"

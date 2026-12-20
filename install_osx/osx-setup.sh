@@ -390,13 +390,8 @@ cp "$SCRIPT_DIR/nodepulse.sh" "$BIN_DIR/nodepulse"
 chmod +x "$BIN_DIR/nodepulse"
 ok "Scripts installed: start-server, stop-server, server-status, run-looped, nodepulse"
 
-# 11. INSTALL TERMINAL
-info "Installing Terminal..."
-if [ ! -f "$WWW_DIR/terminal/index.php" ] || [ ! -f "$WWW_DIR/terminal/daemon.php" ]; then
-    fail "Terminal files not found in ~/www/terminal/ — check that apps.zip includes terminal/"
-fi
-mkdir -p "$TMP_DIR/.terminal" "$TMP_DIR/.sessions"
-ok "Terminal ready (~/www/terminal/)"
+# 11. SESSION DIRECTORY (av_stream)
+mkdir -p "$TMP_DIR/.sessions"
 
 # 11.5. INSTALL PULSETERMINAL (cli/)
 info "Installing PulseTerminal (CLI over WS)..."

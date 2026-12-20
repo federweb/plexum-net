@@ -32,7 +32,6 @@ if [ -f "$MAINT_PID_FILE" ]; then
 fi
 
 pkill cloudflared 2>/dev/null
-pkill -f "terminal/daemon" 2>/dev/null
 pkill -f "www/cli/server.py" 2>/dev/null
 rm -f ~/tmp/php.socket* 2>/dev/null
 echo "[OK] All services stopped."

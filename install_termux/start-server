@@ -29,7 +29,6 @@ else
     nginx -s stop 2>/dev/null
     pkill php-cgi 2>/dev/null
     pkill cloudflared 2>/dev/null
-    pkill -f "terminal/daemon" 2>/dev/null
     pkill -f "www/cli/server.py" 2>/dev/null
 fi
 rm -f ~/tmp/php.socket* 2>/dev/null
@@ -75,12 +74,6 @@ fi
 
 rm -f ~/www/_phptest.php
 
-# Start terminal daemon (runs as PHP CLI to bypass SELinux restrictions on php-cgi)
-echo "[...] Starting terminal daemon..."
-pkill -f "terminal/daemon" 2>/dev/null
-sleep 1
-php -d opcache.enable=0 ~/www/terminal/daemon.php > ~/tmp/terminal-daemon.log 2>&1 &
-echo "[OK] Terminal daemon started (log: ~/tmp/terminal-daemon.log)"
 
 # Start PulseTerminal (Python WebSocket server behind nginx /cli/ proxy)
 if [ -f ~/www/cli/server.py ]; then
