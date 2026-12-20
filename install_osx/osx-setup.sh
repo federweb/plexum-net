@@ -1,8 +1,11 @@
 #!/bin/bash
 
 #============================================================
-# DEFINITIVE SETUP: PHP + WEB SERVER + CLOUDFLARE TUNNEL
+# DEFINITIVE SETUP: PHP + WEB SERVER + CLOUDFLARE TUNNEL + TOR
 # For macOS (Apple Silicon & Intel) via Homebrew
+#
+# Both transports are installed; the choice is made at start time:
+#   start-server [cloudflared|tor] [--no-gossip]
 #
 # macOS is native BSD Unix: no cygpath (unlike MSYS2),
 # no SELinux (unlike Termux). This is the cleanest of the
@@ -11,6 +14,9 @@
 #   - php       : php + php-cgi (FastCGI on 127.0.0.1:9000)
 #   - nginx     : reverse proxy / web server (port 8080)
 #   - cloudflared: tunnel
+#   - tor       : onion service + SOCKS for node-to-node traffic. Runs as
+#                 the current user (not `brew services`), state under
+#                 ~/.nodepulse (tor/ = DataDirectory, onion/ = onion keys)
 #   - python    : aiohttp for PulseTerminal
 #   - node+pm2  : PeerServer (PeerJS signaling for meet/)
 #   - tmux      : PulseTerminal sessions
@@ -21,7 +27,8 @@
 #   - readlink has no -f         -> cd/pwd
 #
 # PHP FILES GO IN: ~/www/
-# START: start-server   STOP: stop-server   STATUS: server-status
+# START:  start-server [cloudflared|tor] [--no-gossip]
+# STOP:   stop-server   STATUS: server-status
 #============================================================
 
 GREEN='\033[0;32m'
@@ -42,7 +49,7 @@ info() { echo -e "${YELLOW}[...] $1${NC}"; }
 
 echo ""
 echo "============================================"
-echo "  PHP + CLOUDFLARE SETUP FOR macOS"
+echo "  PHP + CLOUDFLARE + TOR SETUP FOR macOS"
 echo "============================================"
 echo ""
 
@@ -70,14 +77,19 @@ BREW_PREFIX="$(brew --prefix)"
 ok "Homebrew ready ($BREW_PREFIX)"
 
 # 2. INSTALL PACKAGES
-info "Installing packages (php nginx cloudflared python tmux node)..."
-brew install php nginx cloudflared python tmux node > /dev/null 2>&1
+info "Installing packages (php nginx cloudflared tor python tmux node)..."
+brew install php nginx cloudflared tor python tmux node > /dev/null 2>&1
 # cloudflared lives in homebrew/core; if the formula name differs, try the cask tap
 command -v cloudflared > /dev/null 2>&1 || brew install cloudflare/cloudflare/cloudflared > /dev/null 2>&1
-for b in php php-cgi nginx cloudflared python3 tmux node npm; do
+for b in php php-cgi nginx cloudflared tor python3 tmux node npm; do
     command -v "$b" > /dev/null 2>&1 || fail "Missing binary after install: $b"
 done
-ok "Packages installed (php $(php -r 'echo PHP_VERSION;'), nginx, cloudflared, python, tmux, node)"
+ok "Packages installed (php $(php -r 'echo PHP_VERSION;'), nginx, cloudflared, tor, python, tmux, node)"
+
+# Node-to-node traffic goes through Tor via PHP's curl extension
+# (CURLOPT_PROXY): without it gossip and heartbeat requests are skipped.
+php -m 2>/dev/null | grep -qix curl || fail "PHP curl extension missing (php -m): required for the Tor proxy"
+ok "PHP curl extension available"
 
 info "Installing Python deps (aiohttp) for PulseTerminal..."
 pip3 install --break-system-packages -q aiohttp > /dev/null 2>&1 || \
@@ -148,8 +160,17 @@ http {
     fastcgi_temp_path $TMP_DIR/nginx_fastcgi_temp;
     client_max_body_size 950M;
 
+    # Requests arriving on the onion listener are tagged for PHP as
+    # \$_SERVER['NP_VIA_TOR'] (a fastcgi param: the client cannot forge it).
+    map \$server_port \$np_via_tor {
+        8081    1;
+        default "";
+    }
+
     server {
         listen 8080;
+        # Tor onion service target (start-server tor). Loopback only.
+        listen 127.0.0.1:8081;
         server_name localhost;
         # Behind cloudflared: emit relative Location headers so the internal
         # port never leaks into redirects (e.g. /beacon -> :8080/beacon/).
@@ -167,6 +188,7 @@ http {
             fastcgi_pass_request_body off;
             fastcgi_param CONTENT_LENGTH "";
             include $BREW_PREFIX/etc/nginx/fastcgi_params;
+            fastcgi_param NP_VIA_TOR \$np_via_tor;
         }
 
         # PulseTerminal — WebSocket proxy to local Python server.
@@ -211,11 +233,52 @@ http {
             fastcgi_index index.php;
             fastcgi_param SCRIPT_FILENAME \$document_root\$fastcgi_script_name;
             include $BREW_PREFIX/etc/nginx/fastcgi_params;
+            fastcgi_param NP_VIA_TOR \$np_via_tor;
         }
     }
 }
 NCONF
-ok "nginx configured ($NP_DIR/nginx.conf, port 8080)"
+nginx -t -c "$NP_DIR/nginx.conf" > /dev/null 2>&1 \
+    || { nginx -t -c "$NP_DIR/nginx.conf"; fail "nginx config test failed"; }
+ok "nginx configured ($NP_DIR/nginx.conf, port 8080, onion 127.0.0.1:8081)"
+
+# 6.5. CONFIGURE TOR (unprivileged, state under ~/.nodepulse)
+# One tor instance, started by ~/bin/nodepulse as the current user:
+#  - always: SOCKS 127.0.0.1:9050 for outbound node-to-node traffic
+#  - 'start-server tor' only: onion service -> 127.0.0.1:8081,
+#    added on the command line (HiddenServiceDir ~/.nodepulse/onion)
+# All tor state lives under ~/.nodepulse: one backup keeps the identity
+# and the onion address (onion/hs_ed25519_secret_key).
+info "Configuring tor..."
+NP_IDENTITY="$HOME/.nodepulse"
+TOR_RC="$NP_IDENTITY/torrc-nodepulse"
+mkdir -p "$NP_IDENTITY"
+mkdir -p -m 700 "$NP_IDENTITY/tor"
+chmod 700 "$NP_IDENTITY/tor"
+# A tor started with `brew services start tor` also binds :9050:
+# our own instance needs that port.
+if brew services list 2>/dev/null | awk '$1 == "tor" && $2 == "started" { f = 1 } END { exit !f }'; then
+    brew services stop tor > /dev/null 2>&1
+    ok "Stopped the 'brew services' tor (our instance runs as $(id -un) on :9050)"
+fi
+# Our own instance, if a previous start-server left it running
+pkill -u "$(id -u)" -f "tor -f $TOR_RC" > /dev/null 2>&1
+cat > "$TOR_RC" << TORRC
+# NodePulse — Tor configuration (written by osx-setup.sh)
+# Started by ~/bin/nodepulse:  tor -f $TOR_RC [onion options]
+DataDirectory $NP_IDENTITY/tor
+RunAsDaemon 1
+Log notice file $TMP_DIR/tor-nodepulse.log
+SocksPort 127.0.0.1:9050
+TORRC
+tor --verify-config -f "$TOR_RC" > /dev/null 2>&1 \
+    || { tor --verify-config -f "$TOR_RC"; fail "Invalid tor configuration ($TOR_RC)"; }
+sleep 1
+if lsof -nP -iTCP:9050 -sTCP:LISTEN > /dev/null 2>&1; then
+    echo -e "${YELLOW}[WARN] Port 9050 is already in use (lsof -nP -iTCP:9050 -sTCP:LISTEN):${NC}"
+    echo -e "${YELLOW}       free it, or tor will fail at start-server.${NC}"
+fi
+ok "tor configured (SOCKS 127.0.0.1:9050, onion on demand, state in ~/.nodepulse)"
 
 # 7. AUTO-DETECT MODE (nginx only on macOS — no SELinux quirks)
 info "Testing nginx + php-cgi..."
@@ -232,14 +295,15 @@ nginx -c "$NP_DIR/nginx.conf"
 sleep 2
 
 PHPTEST=$(curl -s http://127.0.0.1:8080/_phptest.php 2>/dev/null)
-if [ "$PHPTEST" = "PHP_OK" ]; then
+PHPTEST_TOR=$(curl -s http://127.0.0.1:8081/_phptest.php 2>/dev/null)
+if [ "$PHPTEST" = "PHP_OK" ] && [ "$PHPTEST_TOR" = "PHP_OK" ]; then
     echo "nginx" > "$MODE_FILE"
-    ok "nginx + php-cgi works!"
+    ok "nginx + php-cgi works! (:8080 and onion :8081)"
 else
     nginx -c "$NP_DIR/nginx.conf" -s stop > /dev/null 2>&1
     kill "$PHPCGI_PID" 2>/dev/null
     rm -f "$WWW_DIR/_phptest.php"
-    fail "PHP execution failed. HTTP: $(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/_phptest.php 2>/dev/null)"
+    fail "PHP execution failed (:8080 '$PHPTEST', :8081 '$PHPTEST_TOR'). Check ~/tmp/nginx-error.log"
 fi
 
 nginx -c "$NP_DIR/nginx.conf" -s stop > /dev/null 2>&1
@@ -312,7 +376,17 @@ if [ ! -f "$NP_IDENTITY/private.pem" ]; then
                 'ttl_hours'              => 24,
                 'serve_downloads'        => true,
                 'auto_update'            => true,
-                'log_level'              => 'info'
+                'log_level'              => 'info',
+                // node-to-node traffic always through Tor (see start-server)
+                'proxy'                  => 'socks5h://127.0.0.1:9050',
+                'maintenance_interval_sec' => 600,
+                // every Tor client reaches nginx as 127.0.0.1: shared quota
+                'rate_limits'            => array(
+                    'announce'    => array(20, 3600),
+                    'publish_url' => array(100, 3600),
+                    'heartbeat'   => array(500, 3600),
+                    'gossip'      => array(250, 3600)
+                )
             );
             file_put_contents('$WWW_DIR/nodepulse/node_config.json', json_encode(\$cfg, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
         "
@@ -447,23 +521,28 @@ echo "  Installed via Homebrew:"
 echo "    php          - $(php -r 'echo PHP_VERSION;' 2>/dev/null)"
 echo "    nginx        - $(nginx -v 2>&1 | sed -nE 's#.*/([0-9.]+).*#\1#p')"
 echo "    cloudflared  - Cloudflare tunnel"
+echo "    tor          - $(tor --version 2>/dev/null | head -n 1 | sed -nE 's/.*version ([0-9]+(\.[0-9]+)*).*/\1/p')"
 echo "    python       - $(python3 --version 2>/dev/null)"
 echo "    node / pm2   - PeerServer"
 echo ""
 echo "  NodePulse identity:"
 echo "    node_id      - $(cat "$HOME/.nodepulse/node_id" 2>/dev/null)"
-echo "    keys         - ~/.nodepulse/"
+echo "    keys         - ~/.nodepulse/ (also Tor state + onion keys: back it up)"
 echo ""
 echo "  Your PHP files go in:  ~/www/"
 echo ""
 echo "  Available commands (open a new terminal first, or 'source $SHELL_RC'):"
-echo "    start-server   - Start php-cgi + nginx + tunnel + NodePulse"
-echo "    stop-server    - Stop everything"
-echo "    server-status  - Check service status"
+echo "    start-server                  - nginx + PHP + Cloudflare tunnel + gossip"
+echo "    start-server tor              - same, published as a Tor onion service"
+echo "    start-server ... --no-gossip  - serve only, URL not announced"
+echo "    run-looped -12 [tor] [--no-gossip]  - restart every 12 hours"
+echo "    stop-server                   - Stop everything"
+echo "    server-status                 - Check service status"
+echo ""
+echo "  Node-to-node traffic always goes through Tor (SOCKS 127.0.0.1:9050)."
 echo ""
 echo "  Web terminal available at:"
-echo "    http://<tunnel-url>/terminal/   (PHP daemon)"
-echo "    http://<tunnel-url>/cli/        (PulseTerminal — WS + tmux)"
+echo "    <public-url>/cli/   (PulseTerminal — WS + tmux)"
 echo ""
-echo "  The public trycloudflare.com link will appear after: start-server"
+echo "  The public URL (trycloudflare.com or .onion) appears after: start-server"
 echo ""

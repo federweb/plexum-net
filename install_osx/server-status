@@ -5,8 +5,32 @@
 # Shows the status of all services.
 #============================================================
 
+UID_SELF="$(id -u)"
+TOR_RC="$HOME/.nodepulse/torrc-nodepulse"
+TOR_LOG="$HOME/tmp/tor-nodepulse.log"
+
+# Homebrew is not on the default PATH on Apple Silicon (/opt/homebrew);
+# needed here only for the `brew services` check below.
+if ! command -v brew > /dev/null 2>&1; then
+    if [ -x /opt/homebrew/bin/brew ]; then
+        eval "$(/opt/homebrew/bin/brew shellenv)"
+    elif [ -x /usr/local/bin/brew ]; then
+        eval "$(/usr/local/bin/brew shellenv)"
+    fi
+fi
+
 echo ""
-echo "=== SERVICE STATUS (nginx mode) ==="
+echo "=== SERVICE STATUS (NodePulse macOS) ==="
+echo ""
+
+if [ -f "$HOME/tmp/.np_mode" ]; then
+    read -r MODE_TRANSPORT MODE_GOSSIP < "$HOME/tmp/.np_mode"
+    [ "$MODE_GOSSIP" = "--no-gossip" ] && MODE_GOSSIP="off" || MODE_GOSSIP="on"
+    echo "Transport:   $MODE_TRANSPORT (gossip $MODE_GOSSIP)"
+else
+    echo "Transport:   - (server not started)"
+fi
+echo "Public URL:  $(cat "$HOME/tmp/.np_url" 2>/dev/null || echo '-')"
 echo ""
 
 if pgrep -x nginx > /dev/null; then
@@ -25,6 +49,22 @@ if pgrep -x cloudflared > /dev/null; then
     echo "Cloudflared: RUNNING"
 else
     echo "Cloudflared: STOPPED"
+fi
+
+if pgrep -u "$UID_SELF" -f "tor -f $TOR_RC" > /dev/null; then
+    BOOT=$(sed -nE 's/.*Bootstrapped ([0-9]+%).*/\1/p' "$TOR_LOG" 2>/dev/null | tail -n 1)
+    if pgrep -u "$UID_SELF" -f "tor -f $TOR_RC.*HiddenServiceDir" > /dev/null; then
+        echo "Tor:         RUNNING (bootstrap ${BOOT:-?}, SOCKS + onion service)"
+    else
+        echo "Tor:         RUNNING (bootstrap ${BOOT:-?}, SOCKS only)"
+    fi
+else
+    echo "Tor:         STOPPED"
+fi
+if command -v brew > /dev/null 2>&1 \
+    && brew services list 2>/dev/null | awk '$1 == "tor" && $2 == "started" { f = 1 } END { exit !f }'; then
+    echo "             [WARN] 'brew services' tor is running and competes for :9050"
+    echo "                    brew services stop tor"
 fi
 
 
@@ -52,5 +92,9 @@ echo "HTTP test:   $HTTP_CODE"
 echo ""
 echo "PHP files:   ~/www/"
 echo "nginx conf:  ~/nodepulse-bin/nginx.conf"
-echo "Gossip log:  ~/.nodepulse/gossip.log"
+echo "Node ID:     $(cat "$HOME/.nodepulse/node_id" 2>/dev/null || echo 'not generated')"
+ONION=$(tr -d '[:space:]' 2>/dev/null < "$HOME/.nodepulse/onion/hostname")
+echo "Onion:       ${ONION:-not generated yet (first 'start-server tor')}"
+echo "Tor log:     ~/tmp/tor-nodepulse.log"
+echo "Gossip log:  ~/www/nodepulse/data/logs/maintenance.log"
 echo ""

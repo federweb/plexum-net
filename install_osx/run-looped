@@ -7,20 +7,25 @@
 # then invokes start-server again.
 #
 # Usage:
-#   run-looped -<hours>
-# Example:
-#   run-looped -12    # restart the server every 12 hours
+#   run-looped -<hours> [cloudflared|tor] [--no-gossip]
+# The options after <hours> are passed to start-server (default:
+# cloudflared + gossip).
+# Examples:
+#   run-looped -12                    # cloudflared, restart every 12 hours
+#   run-looped -12 tor --no-gossip    # silent onion node, every 12 hours
 #============================================================
 
 usage() {
     echo ""
     echo "[ERROR] Missing or invalid time parameter."
     echo ""
-    echo "Usage:  run-looped -<hours>"
+    echo "Usage:  run-looped -<hours> [cloudflared|tor] [--no-gossip]"
     echo "        <hours>  interval (in hours) between automatic restarts."
+    echo "        other options are passed to start-server."
     echo ""
     echo "Example:"
-    echo "        run-looped -12    restart the server every 12 hours"
+    echo "        run-looped -12          restart the server every 12 hours"
+    echo "        run-looped -12 tor      same, as a Tor onion service"
     echo ""
     exit 1
 }
@@ -36,6 +41,16 @@ case "$HOURS" in
     ''|*[!0-9]*) usage ;;
 esac
 [ "$HOURS" -lt 1 ] && usage
+shift
+
+# Remaining options go to start-server: validate them here, since
+# start-server runs in the background with its output discarded.
+for arg in "$@"; do
+    case "$arg" in
+        cloudflared|tor|--no-gossip) ;;
+        *) echo "[ERROR] Unknown option: $arg"; usage ;;
+    esac
+done
 
 INTERVAL=$(( HOURS * 3600 ))
 
@@ -62,14 +77,14 @@ cleanup() {
 trap cleanup INT TERM
 
 echo "================================"
-echo "  RUN-LOOPED (every $HOURS h)"
+echo "  RUN-LOOPED (every $HOURS h) ${*:-cloudflared}"
 echo "================================"
 
 # start-server ends with a blocking foreground tunnel, so run it in the
 # background and let this loop own the timing.
 while true; do
     echo "[run-looped] $(date '+%Y-%m-%dT%H:%M:%SZ') Starting server..."
-    nohup bash "$START_SCRIPT" >/dev/null 2>&1 &
+    nohup bash "$START_SCRIPT" "$@" >/dev/null 2>&1 &
 
     echo "[run-looped] Server started. Next restart in $HOURS h."
     sleep "$INTERVAL"
