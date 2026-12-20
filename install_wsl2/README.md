@@ -28,7 +28,7 @@
    The script will:
    - Download Ubuntu 24.04 (~200MB, saved in `%TEMP%` for reuse)
    - Create the `NodePulse` WSL2 distro
-   - Install PHP, nginx, Python, cloudflared and all services
+   - Install PHP, nginx, Python, cloudflared, Tor and all services
    - Isolate the distro from the Windows filesystem (C: not mounted)
 
    Wait for **"NodePulse is ready!"** to appear before continuing.
@@ -48,6 +48,28 @@
    ```
 
    The public Cloudflare tunnel URL will appear in the output once cloudflared connects. Open that URL in your browser.
+
+### Transport and gossip options
+
+The transport is chosen each time the server starts. Nothing needs to be reinstalled to switch.
+
+```bash
+start-server                      # cloudflared + gossip (default)
+start-server tor                  # Tor onion service + gossip
+start-server cloudflared --no-gossip
+start-server tor --no-gossip
+run-looped -12 tor                # options after <hours> go to start-server
+```
+
+| Option | Effect |
+|---|---|
+| `cloudflared` | Public URL `https://<random>.trycloudflare.com`, new at every start |
+| `tor` | Public URL `http://<56 chars>.onion`, stable across restarts. Open it with **Tor Browser** |
+| `--no-gossip` | The node serves its URL but does not announce it and does not take part in gossip |
+
+In every mode, node-to-node traffic (announce, gossip, heartbeat) goes through Tor (SOCKS `127.0.0.1:9050`), so seeds and peers never see the machine's IP.
+
+The onion address is derived from `/var/lib/tor/nodepulse/hs_ed25519_secret_key`: back it up together with `~/.nodepulse/` to keep the same address.
 
 ---
 
@@ -74,7 +96,7 @@ Use VS Code instead.
 
 ```bash
 stop-server      # Stop all services
-server-status    # Check the status of all services
+server-status    # Status of all services, transport and public URL
 ```
 
 ---

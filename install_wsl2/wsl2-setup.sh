@@ -1,8 +1,11 @@
 #!/bin/bash
 
 #============================================================
-# SETUP: PHP + PYTHON + WEB SERVER + CLOUDFLARE TUNNEL
+# SETUP: PHP + PYTHON + WEB SERVER + CLOUDFLARE TUNNEL + TOR
 # For WSL2 Ubuntu 24.04 — dedicated distro "NodePulse"
+#
+# Both transports are installed; the choice is made at start time:
+#   start-server [cloudflared|tor] [--no-gossip]
 #
 # Differences from termux-setup.sh:
 #   - apt instead of pkg
@@ -12,7 +15,7 @@
 #   - Runs as root (default for distros imported via wsl --import)
 #
 # PHP FILES: ~/www/
-# START:     start-server
+# START:     start-server [cloudflared|tor] [--no-gossip]
 # STOP:      stop-server
 # STATUS:    server-status
 #============================================================
@@ -41,7 +44,7 @@ info() { echo -e "${YELLOW}[...] $1${NC}"; }
 
 echo ""
 echo "============================================"
-echo "  PHP + CLOUDFLARE SETUP FOR WSL2 (NodePulse)"
+echo "  PHP + CLOUDFLARE + TOR SETUP FOR WSL2 (NodePulse)"
 echo "============================================"
 echo ""
 
@@ -50,10 +53,10 @@ info "Updating package lists..."
 apt update -y > /dev/null 2>&1
 ok "Package lists updated"
 
-info "Installing packages (php, nginx, python3, tmux, curl, openssl)..."
+info "Installing packages (php, nginx, python3, tmux, curl, openssl, tor)..."
 DEBIAN_FRONTEND=noninteractive apt install -y \
     php php-cgi php-curl php-mbstring php-intl php-zip php-fileinfo \
-    nginx curl unzip openssl python3 python3-pip tmux \
+    nginx curl unzip openssl python3 python3-pip tmux tor \
     > /dev/null 2>&1
 ok "Packages installed"
 
@@ -159,6 +162,8 @@ WWW_DIR_ABS="$(realpath "$WWW_DIR")"
 cat > /etc/nginx/sites-available/nodepulse << NCONF
 server {
     listen 8080;
+    # Tor onion service target (start-server tor). Loopback only.
+    listen 127.0.0.1:8081;
     server_name localhost;
     # Behind cloudflared: emit relative Location headers so the internal
     # port never leaks into redirects (e.g. /beacon -> :8080/beacon/).
@@ -178,6 +183,7 @@ server {
         fastcgi_pass_request_body off;
         fastcgi_param CONTENT_LENGTH "";
         include fastcgi_params;
+        fastcgi_param NP_VIA_TOR \$np_via_tor;
     }
 
     # PulseTerminal WebSocket proxy, gated by auth_gate
@@ -222,13 +228,48 @@ server {
         fastcgi_index index.php;
         fastcgi_param SCRIPT_FILENAME \$document_root\$fastcgi_script_name;
         include fastcgi_params;
+        fastcgi_param NP_VIA_TOR \$np_via_tor;
     }
 }
 NCONF
 
+# Requests arriving on the onion listener are tagged for PHP as
+# $_SERVER['NP_VIA_TOR'] (a fastcgi param: the client cannot forge it).
+cat > /etc/nginx/conf.d/nodepulse-tor.conf << 'NMAP'
+map $server_port $np_via_tor {
+    8081    1;
+    default "";
+}
+NMAP
+
 ln -sf /etc/nginx/sites-available/nodepulse /etc/nginx/sites-enabled/nodepulse
 rm -f /etc/nginx/sites-enabled/default
-ok "nginx configured (port 8080, /cli/ -> 7681)"
+ok "nginx configured (port 8080, onion 127.0.0.1:8081, /cli/ -> 7681)"
+
+# 6.5. CONFIGURE TOR
+# One tor instance, started by ~/bin/nodepulse (no systemd here):
+#  - always: SOCKS 127.0.0.1:9050 for outbound node-to-node traffic
+#  - 'start-server tor' only: onion service -> 127.0.0.1:8081,
+#    added on the command line (HiddenServiceDir /var/lib/tor/nodepulse)
+info "Configuring tor..."
+command -v tor > /dev/null 2>&1 || fail "tor not installed"
+# The package may auto-start its default instance (also on :9050).
+pkill -x tor 2>/dev/null
+cat > /etc/tor/torrc-nodepulse << 'TORRC'
+# NodePulse — Tor configuration (written by wsl2-setup.sh)
+# Started by ~/bin/nodepulse:  tor -f /etc/tor/torrc-nodepulse [onion options]
+User debian-tor
+DataDirectory /var/lib/tor
+RunAsDaemon 1
+Log notice file /var/log/tor/nodepulse.log
+SocksPort 127.0.0.1:9050
+TORRC
+install -d -o debian-tor -g debian-tor -m 700 /var/lib/tor
+install -d -o debian-tor -g adm -m 750 /var/log/tor
+touch /var/log/tor/nodepulse.log
+chown debian-tor:adm /var/log/tor/nodepulse.log
+tor --verify-config -f /etc/tor/torrc-nodepulse > /dev/null 2>&1 || fail "Invalid tor configuration"
+ok "tor configured (SOCKS 127.0.0.1:9050, onion on demand)"
 
 # 7. TEST nginx + php-cgi
 info "Testing nginx + php-cgi..."
@@ -246,9 +287,10 @@ nginx
 sleep 2
 
 PHPTEST=$(curl -s http://127.0.0.1:8080/_phptest.php 2>/dev/null)
-if [ "$PHPTEST" = "PHP_OK" ]; then
+PHPTEST_TOR=$(curl -s http://127.0.0.1:8081/_phptest.php 2>/dev/null)
+if [ "$PHPTEST" = "PHP_OK" ] && [ "$PHPTEST_TOR" = "PHP_OK" ]; then
     echo "nginx" > "$MODE_FILE"
-    ok "nginx + php-cgi works!"
+    ok "nginx + php-cgi works! (:8080 and onion :8081)"
 else
     fail "PHP execution failed (HTTP: $(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/_phptest.php))"
 fi
@@ -316,7 +358,17 @@ if [ ! -f "$NP_IDENTITY/private.pem" ]; then
                 'ttl_hours'              => 24,
                 'serve_downloads'        => true,
                 'auto_update'            => true,
-                'log_level'              => 'info'
+                'log_level'              => 'info',
+                // node-to-node traffic always through Tor (see start-server)
+                'proxy'                  => 'socks5h://127.0.0.1:9050',
+                'maintenance_interval_sec' => 600,
+                // every Tor client reaches nginx as 127.0.0.1: shared quota
+                'rate_limits'            => array(
+                    'announce'    => array(20, 3600),
+                    'publish_url' => array(100, 3600),
+                    'heartbeat'   => array(500, 3600),
+                    'gossip'      => array(250, 3600)
+                )
             );
             file_put_contents('$WWW_DIR/nodepulse/node_config.json', json_encode(\$cfg, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
         "
@@ -454,9 +506,13 @@ echo ""
 echo "  PHP files: ~/www/"
 echo ""
 echo "  Commands:"
-echo "    start-server   — Start nginx + PHP + Cloudflare tunnel"
-echo "    stop-server    — Stop everything"
-echo "    server-status  — Check service status"
+echo "    start-server                — nginx + PHP + Cloudflare tunnel + gossip"
+echo "    start-server tor            — same, published as a Tor onion service"
+echo "    start-server ... --no-gossip  — serve only, URL not announced"
+echo "    stop-server                 — Stop everything"
+echo "    server-status               — Check service status"
+echo ""
+echo "  Node-to-node traffic always goes through Tor (SOCKS 127.0.0.1:9050)."
 echo ""
 echo "  IMPORTANT: restart the distro to isolate C:"
 echo "    (from PowerShell) wsl --terminate NodePulse && wsl -d NodePulse"

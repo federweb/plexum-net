@@ -34,7 +34,7 @@ REQUIREMENTS
    The script will:
    - Download Ubuntu 24.04 (~200MB, saved in %TEMP% for reuse)
    - Create the NodePulse WSL2 distro
-   - Install PHP, nginx, Python, cloudflared and all services
+   - Install PHP, nginx, Python, cloudflared, Tor and all services
    - Isolate the distro from the Windows filesystem (C: not mounted)
 
    Wait for "NodePulse is ready!" to appear before continuing.
@@ -54,6 +54,18 @@ REQUIREMENTS
 
    The public Cloudflare tunnel URL will appear in the output
    once cloudflared connects. Open that URL in your browser.
+
+   Options (chosen at every start, no reinstall needed):
+
+    start-server                       cloudflared + gossip (default)
+    start-server tor                   Tor onion service + gossip
+    start-server cloudflared --no-gossip
+    start-server tor --no-gossip
+
+   tor          stable http://<...>.onion URL (open with Tor Browser)
+   --no-gossip  the URL is not announced, no gossip
+
+   Node-to-node traffic always goes through Tor in every mode.
 
 
 ------------------------------------------------------------
@@ -83,6 +95,8 @@ cannot browse it via Explorer. Use VS Code instead.
 
   stop-server      Stop all services
   server-status    Check the status of all services
+  run-looped -12 [tor] [--no-gossip]
+                   Restart the server every 12 hours
 
 
 ------------------------------------------------------------

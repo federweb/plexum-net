@@ -5,8 +5,21 @@
 # Shows the status of all services (WSL2 — always nginx).
 #============================================================
 
+TOR_RC="/etc/tor/torrc-nodepulse"
+TOR_LOG="/var/log/tor/nodepulse.log"
+
 echo ""
 echo "=== SERVICE STATUS (NodePulse WSL2) ==="
+echo ""
+
+if [ -f "$HOME/tmp/.np_mode" ]; then
+    read -r MODE_TRANSPORT MODE_GOSSIP < "$HOME/tmp/.np_mode"
+    [ "$MODE_GOSSIP" = "--no-gossip" ] && MODE_GOSSIP="off" || MODE_GOSSIP="on"
+    echo "Transport:   $MODE_TRANSPORT (gossip $MODE_GOSSIP)"
+else
+    echo "Transport:   - (server not started)"
+fi
+echo "Public URL:  $(cat "$HOME/tmp/.np_url" 2>/dev/null || echo '-')"
 echo ""
 
 if pgrep -x nginx > /dev/null; then
@@ -25,6 +38,17 @@ if pgrep -x cloudflared > /dev/null; then
     echo "Cloudflared: RUNNING"
 else
     echo "Cloudflared: STOPPED"
+fi
+
+if pgrep -f "tor -f $TOR_RC" > /dev/null; then
+    BOOT=$(grep -oP 'Bootstrapped \K[0-9]+%' "$TOR_LOG" 2>/dev/null | tail -n 1)
+    if pgrep -f "tor -f $TOR_RC.*HiddenServiceDir" > /dev/null; then
+        echo "Tor:         RUNNING (bootstrap ${BOOT:-?}, SOCKS + onion service)"
+    else
+        echo "Tor:         RUNNING (bootstrap ${BOOT:-?}, SOCKS only)"
+    fi
+else
+    echo "Tor:         STOPPED"
 fi
 
 if pgrep -f "terminal/daemon" > /dev/null; then
@@ -57,5 +81,8 @@ echo "HTTP test:   $HTTP_CODE"
 echo ""
 echo "PHP files:   ~/www/"
 echo "Node ID:     $(cat "$HOME/.nodepulse/node_id" 2>/dev/null || echo 'not generated')"
-echo "Gossip log:  ~/.nodepulse/gossip.log"
+ONION=$(tr -d '[:space:]' < /var/lib/tor/nodepulse/hostname 2>/dev/null)
+echo "Onion:       ${ONION:-not generated yet (first 'start-server tor')}"
+echo "Tor log:     $TOR_LOG"
+echo "Gossip log:  ~/www/nodepulse/data/logs/maintenance.log"
 echo ""
