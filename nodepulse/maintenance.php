@@ -204,6 +204,9 @@ function np_select_gossip_targets($peers, $fanout, $self_id) {
         if (isset($peer['node_id']) && $peer['node_id'] === $self_id) {
             continue;
         }
+        if (!np_url_reachable($peer['url'])) {
+            continue;
+        }
         $candidates[] = $peer;
     }
 
@@ -267,6 +270,9 @@ function np_send_heartbeats($peers, $node_id, $count) {
             continue;
         }
         if (isset($peer['node_id']) && $peer['node_id'] === $node_id) {
+            continue;
+        }
+        if (!np_url_reachable($peer['url'])) {
             continue;
         }
         $candidates[] = $peer;
@@ -485,14 +491,23 @@ function np_rebuild_seeds_domain($local_dir) {
  * @return string|null     Response body, or null on failure
  */
 function np_http_post($url, $body, $timeout) {
+    $proxy = np_outbound_proxy();
+
     if (function_exists('curl_init')) {
         $ch = curl_init($url);
         curl_setopt($ch, CURLOPT_POST, true);
         curl_setopt($ch, CURLOPT_POSTFIELDS, $body);
         curl_setopt($ch, CURLOPT_HTTPHEADER, array('Content-Type: application/json'));
         curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-        curl_setopt($ch, CURLOPT_TIMEOUT, $timeout);
-        curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 5);
+        if ($proxy !== '') {
+            // Tor circuits (onion services especially) need far more time
+            curl_setopt($ch, CURLOPT_PROXY, $proxy);
+            curl_setopt($ch, CURLOPT_TIMEOUT, max($timeout, 60));
+            curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 30);
+        } else {
+            curl_setopt($ch, CURLOPT_TIMEOUT, $timeout);
+            curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 5);
+        }
         curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
         $result = curl_exec($ch);
         $code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
@@ -501,6 +516,13 @@ function np_http_post($url, $body, $timeout) {
             return null;
         }
         return $result;
+    }
+
+    // The stream fallback cannot speak SOCKS: refuse rather than
+    // leak a direct (non-Tor) connection.
+    if ($proxy !== '') {
+        np_maint_log('WARN', 'Proxy configured but php-curl missing: request skipped');
+        return null;
     }
 
     // Fallback: file_get_contents with stream context

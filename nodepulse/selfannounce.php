@@ -250,14 +250,25 @@ function np_run_selfannounce() {
  * @return string|null     Response body, or null on failure
  */
 function np_sa_http_post($url, $body, $timeout) {
+    $proxy = np_outbound_proxy();
+    if (!np_url_reachable($url)) {
+        return null;
+    }
+
     if (function_exists('curl_init')) {
         $ch = curl_init($url);
         curl_setopt($ch, CURLOPT_POST, true);
         curl_setopt($ch, CURLOPT_POSTFIELDS, $body);
         curl_setopt($ch, CURLOPT_HTTPHEADER, array('Content-Type: application/json'));
         curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-        curl_setopt($ch, CURLOPT_TIMEOUT, $timeout);
-        curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 5);
+        if ($proxy !== '') {
+            curl_setopt($ch, CURLOPT_PROXY, $proxy);
+            curl_setopt($ch, CURLOPT_TIMEOUT, max($timeout, 60));
+            curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 30);
+        } else {
+            curl_setopt($ch, CURLOPT_TIMEOUT, $timeout);
+            curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 5);
+        }
         curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
         $result = curl_exec($ch);
         $code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
@@ -266,6 +277,11 @@ function np_sa_http_post($url, $body, $timeout) {
             return null;
         }
         return $result;
+    }
+
+    // The stream fallback cannot speak SOCKS: never leak a direct connection
+    if ($proxy !== '') {
+        return null;
     }
 
     // Fallback: file_get_contents with stream context

@@ -465,3 +465,40 @@ function np_valid_pubkey($pem) {
     }
     return (strpos($pem, '-----BEGIN PUBLIC KEY-----') === 0);
 }
+
+// ============================================================
+// OUTBOUND PROXY (Tor)
+// ============================================================
+
+/**
+ * Outbound proxy for node-to-node HTTP calls, from node_config.json:
+ *   "proxy": "socks5h://127.0.0.1:9050"
+ * socks5h = hostnames (including .onion) are resolved by the proxy.
+ * Empty string = direct connection (default, e.g. cloudflared nodes).
+ *
+ * @return string
+ */
+function np_outbound_proxy() {
+    static $proxy = null;
+    if ($proxy === null) {
+        $cfg = np_read_json(__DIR__ . '/node_config.json');
+        $proxy = ($cfg && isset($cfg['proxy']) && is_string($cfg['proxy'])) ? trim($cfg['proxy']) : '';
+    }
+    return $proxy;
+}
+
+/**
+ * Can this node reach $url? .onion hosts need a Tor proxy; everything
+ * else is assumed reachable. Lets clearnet nodes skip onion peers instead
+ * of wasting gossip/heartbeat slots on requests that can only fail.
+ *
+ * @param string $url
+ * @return bool
+ */
+function np_url_reachable($url) {
+    $host = parse_url($url, PHP_URL_HOST);
+    if (is_string($host) && substr(strtolower($host), -6) === '.onion') {
+        return np_outbound_proxy() !== '';
+    }
+    return true;
+}

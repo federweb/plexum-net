@@ -248,6 +248,12 @@ function np_run_selfannounce() {
  * @return string|null     Response body, or null on failure
  */
 function np_sa_http_post($url, $body, $timeout) {
+    // Domain seeds have no Tor proxy: skip .onion peers they cannot reach.
+    // Guarded so an older verify.php (without the helper) keeps working.
+    if (function_exists('np_url_reachable') && !np_url_reachable($url)) {
+        return null;
+    }
+
     if (function_exists('curl_init')) {
         $ch = curl_init($url);
         curl_setopt($ch, CURLOPT_POST, true);
