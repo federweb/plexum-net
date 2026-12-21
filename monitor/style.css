@@ -87,7 +87,9 @@ main {
 .section-header {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 10px;
+  row-gap: 2px;
   margin-bottom: 10px;
   padding-bottom: 8px;
   border-bottom: 1px solid #21262d;
@@ -99,6 +101,16 @@ main {
   color: #8b949e;
   text-transform: uppercase;
   letter-spacing: 0.06em;
+}
+
+.section-note {
+  display: none;
+  flex-basis: 100%;
+  font-size: 0.72rem;
+  font-weight: 400;
+  color: #6e7681;
+  text-transform: none;
+  letter-spacing: normal;
 }
 
 .section-count {
@@ -389,4 +401,123 @@ main {
   color: #f85149;
   font-size: 0.82rem;
   padding: 6px 0;
+}
+
+/* ── Node icon tile (icon box + first 3 chars of node_id) ── */
+.node-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.node-tile-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: content-box;
+  padding: 7px;
+  background: #0d1117;
+  border: 1px solid #30363d;
+  border-radius: 10px;
+}
+/* The icon is as wide as the box and may spill into the vertical padding */
+.node-tile-icon svg { display: block; flex-shrink: 0; }
+
+.node-tile-tag {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 1.35rem;
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: #e6edf3;
+  text-shadow: 0 0 10px rgba(0, 0, 0, 0.6);
+}
+
+.node-tile.unknown .node-tile-icon {
+  color: #6e7681;
+  font-size: 1.6rem;
+  border-style: dashed;
+}
+.node-tile.unknown .node-tile-tag { color: #6e7681; }
+
+/* ── Onion (Tor) nodes ── */
+.peer-card.onion {
+  border-color: #3d2a5c;
+  border-left: 4px solid #a371f7;
+  background: linear-gradient(90deg, #1b1428 0%, #161b22 45%);
+}
+.peer-card.onion:hover { border-color: #6e40c9; border-left-color: #a371f7; }
+.peer-card.onion .peer-url { color: #b392f0; }
+
+.badge-onion {
+  background: #2a1a45;
+  color: #d2a8ff;
+  border: 1px solid #6e40c9;
+  text-transform: none;
+}
+
+.section-count.onion { background: #2a1a45; color: #d2a8ff; }
+
+.btn-navigate.onion {
+  background: #1f1530;
+  border-color: #4c2f7a;
+  color: #d2a8ff;
+}
+.btn-navigate.onion:hover { background: #2a1a45; border-color: #a371f7; }
+
+.json-val.onion { color: #d2a8ff; }
+
+/* ── Detail modal extras ── */
+#modal-header { gap: 14px; }
+#modal-icon .node-tile-tag { font-size: 1.1rem; }
+.modal-heading { flex: 1; min-width: 0; align-self: center; }
+
+.json-pre-label {
+  font-size: 0.74rem;
+  color: #8b949e;
+  margin: 10px 0 4px;
+}
+
+.json-pre {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.7rem;
+  line-height: 1.45;
+  color: #c9d1d9;
+  background: #161b22;
+  border: 1px solid #21262d;
+  border-radius: 6px;
+  padding: 8px 10px;
+  white-space: pre-wrap;
+  word-break: break-all;
+  max-height: 220px;
+  overflow: auto;
+}
+
+.url-row {
+  padding: 7px 0 7px 10px;
+  border-left: 3px solid #30363d;
+  margin-bottom: 6px;
+}
+.url-row.onion { border-left-color: #a371f7; }
+
+.url-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.url-link {
+  font-size: 0.78rem;
+  word-break: break-all;
+}
+.url-row.onion .url-link { color: #d2a8ff; }
+
+.url-meta {
+  font-size: 0.7rem;
+  color: #6e7681;
+  margin-top: 3px;
 }

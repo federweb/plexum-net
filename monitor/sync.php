@@ -112,6 +112,7 @@ if (!$peers_obj) {
     $peers_obj = array('updated_at' => np_now(), 'ttl_hours' => $ttl_hours, 'peers' => array());
 }
 $peers_obj['peers']      = np_merge_peers($peers_obj['peers'], $remote_peers, $ttl_hours, $max_peers);
+$peers_obj['peers']      = np_align_peers_with_directory($peers_obj['peers'], $directory['entries']);
 $peers_obj['updated_at'] = np_now();
 np_write_json($base . 'peers_online.json', $peers_obj);
 

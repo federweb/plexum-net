@@ -311,8 +311,6 @@ DSINDEX;
         json_encode(array('updated_at' => '', 'entries' => array()), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
     $zip->addFromString('nodepulse/peers_online.json',
         json_encode(array('updated_at' => '', 'ttl_hours' => 24, 'peers' => array()), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
-    $zip->addFromString('nodepulse/seeds_network.json',
-        json_encode(array('updated_at' => '', 'seeds' => array()), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
     $zip->addFromString('nodepulse/seeds_domain.json',
         json_encode(array('updated_at' => '', 'domains' => array()), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
 

@@ -19,7 +19,6 @@ $NP_FILES = array(
     'directory'     => $NP_DIR . '/directory.json',
     'peers_online'  => $NP_DIR . '/peers_online.json',
     'seeds_origin'  => $NP_DIR . '/seeds_origin.json',
-    'seeds_network' => $NP_DIR . '/seeds_network.json',
     'seeds_domain'  => $NP_DIR . '/seeds_domain.json',
     'node_identity' => $NP_DIR . '/node_identity.json',
     'node_config'   => $NP_DIR . '/node_config.json',
@@ -231,6 +230,13 @@ function handle_announce($input) {
     if (!np_valid_timestamp($signed_at)) {
         np_error(400, 'Invalid signed_at timestamp format');
     }
+    // Same lifetime rule as the gossip merge (checked before the RSA work):
+    // a replayed old announce or a future-dated one is refused here instead
+    // of being written and pruned at the next merge
+    $now = time();
+    if (!np_entry_is_fresh(array('url' => $url, 'type' => $type, 'signed_at' => $signed_at), $now)) {
+        np_error(400, 'signed_at is expired or too far in the future');
+    }
 
     // Verify node_id matches public key
     if (!np_verify_node_id($node_id, $pubkey)) {
@@ -248,10 +254,26 @@ function handle_announce($input) {
     if (!$dir_data) {
         $dir_data = array('updated_at' => np_now(), 'entries' => array());
     }
+    // Prune first: an expired or future-dated entry left by older code must
+    // not win the "is it newer" comparison below
+    $dir_data['entries'] = np_prune_directory($dir_data['entries'], $now);
 
     $found = false;
     foreach ($dir_data['entries'] as $i => $entry) {
         if ($entry['node_id'] === $node_id) {
+            // Same announcement already here (e.g. gossip delivered it before
+            // this direct call): success, but nothing is written, so a
+            // replay does not even refresh the peer's last_seen
+            if ($signed_at === $entry['signed_at'] && $signature === $entry['signature']) {
+                // Still fix a stale peers_online url (last_seen untouched)
+                np_sync_peers_with_directory($NP_FILES['peers_online'], $dir_data['entries']);
+                np_response(true, 'Node already registered', array('node_id' => $node_id));
+            }
+            // Only a newer announcement replaces the current one: a replay
+            // of an older (still valid) announce must not roll back the URL
+            if (strcmp($signed_at, $entry['signed_at']) <= 0) {
+                np_error(409, 'signed_at must be more recent than existing entry');
+            }
             // Update existing entry
             $dir_data['entries'][$i] = array(
                 'node_id'    => $node_id,
@@ -308,35 +330,9 @@ function handle_announce($input) {
     $peers_data['updated_at'] = np_now();
     np_write_json($NP_FILES['peers_online'], $peers_data);
 
-    // If this is a domain type, also add to seeds_domain.json
+    // If this is a domain type, rebuild seeds_domain.json from the directory
     if ($type === 'domain') {
-        $sd = np_read_json($NP_FILES['seeds_domain']);
-        if (!$sd) {
-            $sd = array('updated_at' => np_now(), 'domains' => array());
-        }
-        $dfound = false;
-        foreach ($sd['domains'] as $i => $d) {
-            if ($d['node_id'] === $node_id) {
-                $sd['domains'][$i]['url'] = $url;
-                $sd['domains'][$i]['public_key'] = $pubkey;
-                $sd['domains'][$i]['last_seen'] = np_now();
-                $sd['domains'][$i]['status'] = 'active';
-                $dfound = true;
-                break;
-            }
-        }
-        if (!$dfound) {
-            $sd['domains'][] = array(
-                'node_id'       => $node_id,
-                'url'           => $url,
-                'public_key'    => $pubkey,
-                'registered_at' => np_now(),
-                'last_seen'     => np_now(),
-                'status'        => 'active',
-            );
-        }
-        $sd['updated_at'] = np_now();
-        np_write_json($NP_FILES['seeds_domain'], $sd);
+        np_sync_seeds_domain($NP_FILES['seeds_domain'], $dir_data['entries']);
     }
 
     np_response(true, 'Node registered', array('node_id' => $node_id));
@@ -610,6 +606,9 @@ function handle_heartbeat($input) {
             }
         }
         $peers_data['peers'] = np_merge_peers($peers_data['peers'], array(), $NP_TTL_HOURS, $NP_MAX_PEERS);
+        // The heartbeat carries no url: take it from the signed directory,
+        // so a fresh last_seen never travels with a stale url
+        $peers_data['peers'] = np_align_peers_with_directory($peers_data['peers'], $dir_data['entries']);
         $peers_data['updated_at'] = np_now();
         np_write_json($NP_FILES['peers_online'], $peers_data);
     }
