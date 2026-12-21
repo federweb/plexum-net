@@ -160,7 +160,7 @@ fi
 
 echo "[OK] Server running on port 8080"
 
-# Start PeerServer (PeerJS signaling for meet/)
+# Start PeerServer (PeerJS signaling for p2p/)
 if command -v pm2 &>/dev/null && [ -f ~/services/peerserver/server.js ]; then
     echo "[...] Starting PeerServer (peerjs :9001)..."
     pm2 describe peerserver > /dev/null 2>&1 \

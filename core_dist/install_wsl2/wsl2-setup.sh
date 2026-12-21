@@ -206,7 +206,7 @@ server {
         return 302 \$scheme://\$http_host/cli-login.php?return=\$request_uri;
     }
 
-    # PeerJS WebSocket + HTTP signaling proxy (meet/)
+    # PeerJS WebSocket + HTTP signaling proxy (p2p/)
     location /peerjs/ {
         proxy_pass http://127.0.0.1:9001/peerjs/;
         proxy_http_version 1.1;
@@ -380,10 +380,10 @@ else
     ok "Identity already exists: node_id=$NODE_ID"
 fi
 
-# 8.5. SETUP PEERSERVER (PeerJS signaling for meet/)
+# 8.5. SETUP PEERSERVER (PeerJS signaling for p2p/)
 # Installed in ~/services/peerserver/ — outside the web root to avoid
 # serving node_modules/ files over HTTP.
-info "Setting up PeerServer (PeerJS signaling for meet/)..."
+info "Setting up PeerServer (PeerJS signaling for p2p/)..."
 
 npm install -g pm2 > /dev/null 2>&1
 command -v pm2 &>/dev/null && ok "pm2 installed globally" || fail "pm2 install failed"

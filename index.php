@@ -257,7 +257,7 @@ if ($np_node_id && file_exists($np_directory_file)) {
         .card.domainseed { --card-accent: #10b981; }
         .card.monitor    { --card-accent: #ec4899; }
         .card.blog       { --card-accent: #22d3ee; }
-        .card.meet       { --card-accent: #f472b6; }
+        .card.p2p        { --card-accent: #f472b6; }
         .card.twofa      { --card-accent: #fbbf24; }
         .card.avstream   { --card-accent: #ef4444; }
 
@@ -562,12 +562,12 @@ if ($np_node_id && file_exists($np_directory_file)) {
         <?php endif; ?>
 
         <?php if (is_dir(__DIR__ . '/p2p')): ?>
-        <!-- p2p -->
-        <a href="p2p/" target="_blank" class="card p2p" aria-label="Open PulseSend">
-            <div class="card-icon">&#x1F4E4;</div>
+        <!-- P2P (calls + file transfer, replaces Meet and PulseSend) -->
+        <a href="p2p/" target="_blank" class="card p2p" aria-label="Open P2P">
+            <div class="card-icon">&#x1F517;</div>
             <div>
                 <div class="card-title">P2P</div>
-                <div class="card-desc">Large file peer-to-peer transfer, directly between two browsers, with client NAT resolution handled on-node.</div>
+                <div class="card-desc">Video and voice calls plus large file transfer, directly between two browsers. One peer ID for both, signaling runs on this node.</div>
             </div>
             <div class="card-arrow">Open &rarr;</div>
         </a>
@@ -592,18 +592,6 @@ if ($np_node_id && file_exists($np_directory_file)) {
             <div>
                 <div class="card-title">Wireog</div>
                 <div class="card-desc">Encrypted peer-to-peer video &amp; audio rooms. Create or join a secure conference with no third-party servers.</div>
-            </div>
-            <div class="card-arrow">Open &rarr;</div>
-        </a>
-        <?php endif; ?>
-
-        <?php if (is_dir(__DIR__ . '/meet')): ?>
-        <!-- Meet -->
-        <a href="meet/"  target="_blank" class="card meet" aria-label="Open Meet">
-            <div class="card-icon">&#x1F5E3;</div>
-            <div>
-                <div class="card-title">Meet</div>
-                <div class="card-desc">Video and voice meetings. Create or join a room and connect P2P behind NAT directly from your browser.</div>
             </div>
             <div class="card-arrow">Open &rarr;</div>
         </a>

@@ -355,7 +355,7 @@ http {
             return 302 \$scheme://\$http_host/cli-login.php?return=\$request_uri;
         }
 
-        # PeerJS WebSocket + HTTP signaling proxy (meet/)
+        # PeerJS WebSocket + HTTP signaling proxy (p2p/)
         location /peerjs/ {
             proxy_pass http://127.0.0.1:9001/peerjs/;
             proxy_http_version 1.1;
@@ -541,10 +541,10 @@ else
     ok "Identity already exists: node_id=$NODE_ID"
 fi
 
-# 10. SETUP PEERSERVER (PeerJS signaling for meet/)
+# 10. SETUP PEERSERVER (PeerJS signaling for p2p/)
 # Installed in ~/services/peerserver/ — outside the web root to avoid
 # serving node_modules/ files over HTTP.
-info "Setting up PeerServer (PeerJS signaling for meet/)..."
+info "Setting up PeerServer (PeerJS signaling for p2p/)..."
 
 # Global npm installs need sudo unless a user prefix is configured
 sudo npm install -g pm2 > /dev/null 2>&1
@@ -553,7 +553,7 @@ PM2_BIN="$(command -v pm2 2>/dev/null)"
 if [ -n "$PM2_BIN" ]; then
     ok "pm2 installed globally"
 else
-    warn "pm2 install failed — meet/ signaling will be unavailable, everything else works"
+    warn "pm2 install failed — p2p/ signaling will be unavailable, everything else works"
 fi
 
 PEERSERVER_DIR="$HOME/services/peerserver"
@@ -590,7 +590,7 @@ if [ ! -d "$PEERSERVER_DIR/node_modules/peer" ]; then
     npm init -y > /dev/null 2>&1
     npm install peer > /dev/null 2>&1 \
         && ok "peer npm package installed in ~/services/peerserver/" \
-        || warn "npm install peer failed — meet/ signaling unavailable"
+        || warn "npm install peer failed — p2p/ signaling unavailable"
 else
     ok "peer npm package already installed"
 fi

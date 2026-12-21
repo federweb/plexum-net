@@ -3,8 +3,9 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-<title>PulseSend — NodePulse</title>
-<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<title>PulseP2P — NodePulse</title>
+<!-- PeerJS 1.5.5, served locally (MIT, see vendor/peerjs.LICENSE) -->
+<script src="vendor/peerjs.min.js"></script>
 <style>
   * { margin: 0; padding: 0; box-sizing: border-box; }
   body {
@@ -21,8 +22,9 @@
   }
   h1 { font-size: 1.5rem; color: #00e5a0; letter-spacing: 2px; }
   .subtitle { color: #667; font-size: 0.8rem; margin-bottom: 20px; }
+  button { cursor: pointer; transition: all 0.15s; font-family: inherit; }
 
-  .main-screen {
+  .app {
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -31,6 +33,7 @@
     flex: 1;
   }
 
+  /* ---- PEER STATUS (shared by calls and files) ---- */
   .status-bar {
     background: #111827;
     border: 1px solid #1e293b;
@@ -56,9 +59,66 @@
   .offline { color: #f44; }
   .calling { color: #ffab00; }
 
-  .connect-row { display: flex; gap: 8px; width: 100%; margin-bottom: 14px; }
-  .connect-row input {
+  /* ---- TABS ---- */
+  .tabs {
+    display: flex;
+    gap: 4px;
+    width: 100%;
+    margin-bottom: 14px;
+    background: #111827;
+    border: 1px solid #1e293b;
+    border-radius: 10px;
+    padding: 4px;
+  }
+  .tab {
     flex: 1;
+    position: relative;
+    padding: 11px 8px;
+    border: none;
+    border-radius: 7px;
+    background: transparent;
+    color: #889;
+    font-size: 0.9rem;
+    font-weight: 600;
+  }
+  .tab.active { background: #1e293b; color: #00e5a0; }
+  .tab .dot {
+    display: none;
+    position: absolute;
+    top: 7px;
+    right: 10px;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #ffab00;
+  }
+  .tab.notify .dot { display: block; }
+  .panel { display: none; flex-direction: column; align-items: center; width: 100%; }
+  .panel.active { display: flex; }
+  .tab-status { font-size: 0.75rem; color: #667; min-height: 1em; margin-bottom: 10px; text-align: center; }
+
+  /* ---- INCOMING (call or file) ---- */
+  .incoming {
+    background: #111827;
+    border: 1px solid #ffab00;
+    border-radius: 10px;
+    padding: 14px 16px;
+    width: 100%;
+    margin-bottom: 14px;
+    text-align: center;
+    display: none;
+  }
+  .incoming p { margin-bottom: 4px; color: #ffab00; font-size: 0.9rem; word-break: break-all; }
+  .incoming .fmeta { color: #889; font-size: 0.75rem; margin-bottom: 10px; word-break: break-all; }
+  .incoming button { margin: 0 6px; padding: 12px 24px; font-size: 0.95rem; }
+  .btn-accept { background: #00e5a0; color: #0a0e17; border: none; border-radius: 8px; font-weight: 600; }
+  .btn-reject { background: #f44; color: #fff; border: none; border-radius: 8px; font-weight: 600; }
+
+  /* ---- ID INPUT ROW (call + files) ---- */
+  .id-row { display: flex; gap: 8px; width: 100%; margin-bottom: 10px; }
+  .id-row input {
+    flex: 1;
+    min-width: 0;
     padding: 14px 12px;
     border-radius: 8px;
     border: 1px solid #1e293b;
@@ -70,10 +130,9 @@
     -webkit-appearance: none;
     appearance: none;
   }
-  .connect-row input::placeholder { color: #445; }
-  .connect-row input:focus { border-color: #00e5a0; }
-  button { cursor: pointer; transition: all 0.15s; font-family: inherit; }
-  .btn-connect {
+  .id-row input::placeholder { color: #445; }
+  .id-row input:focus { border-color: #00e5a0; }
+  .btn-main {
     padding: 14px 20px;
     border-radius: 8px;
     border: none;
@@ -82,13 +141,136 @@
     font-size: 1rem;
     font-weight: 700;
   }
-  .btn-connect:disabled { background: #1e293b; color: #445; }
-  .btn-connect:active:not(:disabled) { transform: scale(0.96); }
+  .btn-main:disabled { background: #1e293b; color: #445; }
+  .btn-main:active:not(:disabled) { transform: scale(0.96); }
 
+  /* ---- CALL: SETUP ---- */
+  .call-setup { display: flex; flex-direction: column; align-items: center; width: 100%; padding-top: 8px; }
+  .call-setup h2 { font-size: 1.1rem; color: #e0e0e0; margin-bottom: 8px; }
+  .call-setup p { color: #556; font-size: 0.8rem; margin-bottom: 22px; text-align: center; line-height: 1.5; }
+  .mode-btn {
+    width: 100%;
+    padding: 18px 20px;
+    border-radius: 12px;
+    border: 1px solid #1e293b;
+    background: #111827;
+    color: #e0e0e0;
+    font-size: 1rem;
+    font-weight: 600;
+    margin-bottom: 12px;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    text-align: left;
+  }
+  .mode-btn:active { background: #1e293b; transform: scale(0.98); }
+  .mode-btn .icon { font-size: 1.8rem; }
+  .mode-btn .desc { display: block; font-size: 0.75rem; color: #556; font-weight: 400; margin-top: 2px; }
+  .mode-btn.primary { border-color: #00e5a0; }
+  .perm-error {
+    background: #f4433620;
+    border: 1px solid #f44;
+    border-radius: 10px;
+    padding: 14px;
+    margin-top: 12px;
+    font-size: 0.8rem;
+    color: #f88;
+    text-align: center;
+    display: none;
+    width: 100%;
+    line-height: 1.5;
+  }
+
+  /* ---- CALL: ACTIVE UI ---- */
+  .call-ui { display: none; flex-direction: column; align-items: center; width: 100%; }
+  .mode-badge {
+    display: inline-block;
+    background: #1e293b;
+    color: #889;
+    font-size: 0.7rem;
+    padding: 3px 10px;
+    border-radius: 20px;
+    margin-bottom: 8px;
+  }
+  .video-container {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 4/3;
+    background: #111827;
+    border-radius: 12px;
+    overflow: hidden;
+    margin-bottom: 14px;
+    border: 1px solid #1e293b;
+  }
+  .video-container.compact { aspect-ratio: auto; height: 120px; }
+  #remoteVideo { width: 100%; height: 100%; object-fit: cover; display: none; }
+  #localVideo {
+    position: absolute;
+    bottom: 8px;
+    right: 8px;
+    width: 28%;
+    aspect-ratio: 4/3;
+    object-fit: cover;
+    border-radius: 8px;
+    border: 2px solid #00e5a0;
+    z-index: 2;
+  }
+  .audio-only #localVideo { display: none; }
+  .no-call-msg {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    color: #334;
+    font-size: 0.85rem;
+    text-align: center;
+  }
+  .audio-call-ui {
+    display: none;
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    text-align: center;
+  }
+  .audio-call-ui.active { display: block; }
+  .audio-call-ui .pulse-icon { font-size: 2.5rem; animation: pulse 1.5s infinite; }
+  .audio-call-ui .call-time { font-size: 0.85rem; color: #00e5a0; margin-top: 6px; font-family: 'Courier New', monospace; }
+  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
+
+  .controls { width: 100%; }
+  .btn-hangup {
+    width: 100%;
+    padding: 14px;
+    border-radius: 8px;
+    border: none;
+    background: #f44;
+    color: #fff;
+    font-size: 1rem;
+    font-weight: 700;
+    display: none;
+  }
+  .btn-hangup:active { transform: scale(0.96); }
+  .btn-row { display: flex; gap: 8px; margin-top: 8px; }
+  .btn-toggle {
+    flex: 1;
+    padding: 12px;
+    background: #1e293b;
+    color: #e0e0e0;
+    font-size: 0.85rem;
+    border: none;
+    border-radius: 8px;
+    font-weight: 500;
+  }
+  .btn-toggle.off { background: #f4433625; color: #f66; }
+  .btn-toggle:active { transform: scale(0.96); }
+
+  /* ---- FILES ---- */
   .connected-bar {
     display: none;
     align-items: center;
     justify-content: space-between;
+    gap: 10px;
     background: #0d1f19;
     border: 1px solid #00e5a0;
     border-radius: 10px;
@@ -97,7 +279,7 @@
     margin-bottom: 14px;
     font-size: 0.85rem;
   }
-  .connected-bar span { color: #00e5a0; }
+  .connected-bar span { color: #00e5a0; word-break: break-all; }
   .btn-disconnect {
     background: #f4433625;
     color: #f66;
@@ -109,22 +291,6 @@
   }
   .btn-disconnect:active { transform: scale(0.96); }
 
-  .incoming {
-    background: #111827;
-    border: 1px solid #ffab00;
-    border-radius: 10px;
-    padding: 14px 16px;
-    width: 100%;
-    margin-bottom: 14px;
-    text-align: center;
-    display: none;
-  }
-  .incoming p { margin-bottom: 4px; color: #ffab00; font-size: 0.9rem; }
-  .incoming .fmeta { color: #889; font-size: 0.75rem; margin-bottom: 10px; }
-  .incoming button { margin: 0 6px; padding: 12px 24px; font-size: 0.95rem; }
-  .btn-accept { background: #00e5a0; color: #0a0e17; border: none; border-radius: 8px; font-weight: 600; cursor: pointer; }
-  .btn-reject { background: #f44; color: #fff; border: none; border-radius: 8px; font-weight: 600; cursor: pointer; }
-
   .dropzone {
     width: 100%;
     border: 2px dashed #1e293b;
@@ -135,6 +301,7 @@
     font-size: 0.85rem;
     margin-bottom: 16px;
     transition: all 0.15s;
+    cursor: pointer;
   }
   .dropzone .icon { font-size: 1.8rem; display: block; margin-bottom: 6px; }
   .dropzone.active { border-color: #00e5a0; color: #00e5a0; background: #00e5a00a; }
@@ -148,20 +315,9 @@
     padding: 10px 14px;
     margin-bottom: 8px;
   }
-  .queue-row .qr-top {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin-bottom: 6px;
-  }
+  .queue-row .qr-top { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
   .queue-row .dir { font-size: 1rem; }
-  .queue-row .qname {
-    flex: 1;
-    font-size: 0.85rem;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
+  .queue-row .qname { flex: 1; font-size: 0.85rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .queue-row .qsize { color: #667; font-size: 0.7rem; }
   .btn-cancel-row {
     background: #1e293b;
@@ -171,79 +327,526 @@
     padding: 4px 8px;
     font-size: 0.7rem;
   }
-  .progress-track {
-    width: 100%;
-    height: 6px;
-    background: #1e293b;
-    border-radius: 4px;
-    overflow: hidden;
-    margin-bottom: 4px;
-  }
-  .progress-fill {
-    height: 100%;
-    background: #00e5a0;
-    width: 0%;
-    transition: width 0.15s;
-  }
+  .progress-track { width: 100%; height: 6px; background: #1e293b; border-radius: 4px; overflow: hidden; margin-bottom: 4px; }
+  .progress-fill { height: 100%; background: #00e5a0; width: 0%; transition: width 0.15s; }
   .progress-fill.error { background: #f44; }
   .progress-fill.paused { background: #ffab00; }
   .qr-status { font-size: 0.7rem; color: #667; }
 
-  .log {
+  /* ---- UNAVAILABLE (Tor / no WebRTC) ---- */
+  .unavailable {
+    display: none;
     width: 100%;
-    margin-top: 14px;
-    font-size: 0.7rem;
-    color: #445;
-    max-height: 90px;
-    overflow-y: auto;
+    max-width: 520px;
+    background: #111827;
+    border: 1px solid #ffab00;
+    border-radius: 12px;
+    padding: 24px 20px;
+    text-align: center;
+    line-height: 1.6;
   }
+  .unavailable .icon { font-size: 2.4rem; margin-bottom: 8px; }
+  .unavailable h2 { font-size: 1.05rem; color: #ffab00; margin-bottom: 10px; }
+  .unavailable p { font-size: 0.85rem; color: #aab; }
+
+  .log { width: 100%; margin-top: 14px; font-size: 0.7rem; color: #445; max-height: 90px; overflow-y: auto; }
   .log p { padding: 2px 0; border-bottom: 1px solid #0d1117; }
 </style>
 </head>
 <body>
 
-<h1>📤 PULSESEND</h1>
-<p class="subtitle">encrypted p2p file transfer on NodePulse</p>
+<h1>🔗 PULSE P2P</h1>
+<p class="subtitle">encrypted p2p calls and file transfer on NodePulse</p>
 
-<div class="main-screen">
+<!-- ====== SHOWN WHEN WEBRTC CANNOT RUN (onion / disabled) ====== -->
+<div class="unavailable" id="unavailable">
+  <div class="icon" id="unavailIcon">🧅</div>
+  <h2 id="unavailTitle"></h2>
+  <p id="unavailText"></p>
+</div>
+
+<div class="app" id="app">
 
   <div class="status-bar">
-    <div class="label">Your Peer ID</div>
+    <div class="label">Your Peer ID — same for calls and files</div>
     <div class="peer-id" id="myPeerId" onclick="copyId()">connecting...</div>
     <div class="copy-hint" id="copyHint">tap to copy</div>
     <div class="status" id="statusText"><span class="offline">● connecting</span></div>
   </div>
 
-  <div class="connect-row" id="connectRow">
-    <input type="text" id="remotePeerId" placeholder="paste peer ID" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
-    <button class="btn-connect" id="connectBtn" onclick="connectToPeer()" disabled>Connetti</button>
-  </div>
+  <nav class="tabs">
+    <button class="tab" data-tab="call" onclick="showTab('call')">📞 Call<span class="dot"></span></button>
+    <button class="tab" data-tab="files" onclick="showTab('files')">📤 Files<span class="dot"></span></button>
+  </nav>
 
-  <div class="connected-bar" id="connectedBar">
-    <span>connesso a <strong id="connectedPeerId"></strong></span>
-    <button class="btn-disconnect" onclick="disconnectPeer()">Disconnetti</button>
-  </div>
+  <!-- ====== CALL PANEL ====== -->
+  <section class="panel" id="panel-call">
 
-  <div class="incoming" id="incomingBox">
-    <p>📥 File in arrivo</p>
-    <div class="fmeta" id="incomingMeta"></div>
-    <button class="btn-accept" onclick="acceptIncoming()">Accetta</button>
-    <button class="btn-reject" onclick="rejectIncoming()">Rifiuta</button>
-  </div>
+    <div class="incoming" id="callIncomingBox">
+      <p>📞 Incoming <span id="callerMode">call</span> from <strong id="callerId"></strong></p>
+      <div class="fmeta">&nbsp;</div>
+      <button class="btn-accept" onclick="acceptCall()">Accept</button>
+      <button class="btn-reject" onclick="rejectCall()">Reject</button>
+    </div>
 
-  <div class="dropzone disabled" id="dropzone" onclick="fileInput.click()">
-    <span class="icon">📁</span>
-    <span id="dropzoneText">connettiti a un peer per inviare file</span>
-    <input type="file" id="fileInput" multiple hidden onchange="handleFiles(this.files)">
-  </div>
+    <div class="call-setup" id="callSetup">
+      <h2>Choose call mode</h2>
+      <p>Tap to grant permissions. Incoming calls ring even before you choose.</p>
+      <button class="mode-btn primary" onclick="enterWithVideo()">
+        <span class="icon">🎥</span>
+        <span>Video + Audio<span class="desc">Camera and microphone</span></span>
+      </button>
+      <button class="mode-btn" onclick="enterAudioOnly()">
+        <span class="icon">🎤</span>
+        <span>Audio Only<span class="desc">Microphone only — lighter on battery</span></span>
+      </button>
+      <div class="perm-error" id="permError"></div>
+    </div>
 
-  <div class="queue" id="queue"></div>
+    <div class="call-ui" id="callUi">
+      <div class="mode-badge" id="modeBadge">video + audio</div>
+      <div class="tab-status" id="callStatus"></div>
+
+      <div class="video-container" id="videoContainer">
+        <span class="no-call-msg" id="noCallMsg">no active call</span>
+        <div class="audio-call-ui" id="audioCallUi">
+          <div class="pulse-icon">📞</div>
+          <div class="call-time" id="callTime">00:00</div>
+        </div>
+        <video id="remoteVideo" autoplay playsinline></video>
+        <video id="localVideo" autoplay playsinline muted></video>
+      </div>
+
+      <div class="controls">
+        <div class="id-row" id="callRow">
+          <input type="text" id="callPeerId" placeholder="paste peer ID" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
+          <button class="btn-main" id="callBtn" onclick="startCall()" disabled>Call</button>
+        </div>
+        <button class="btn-hangup" id="hangupBtn" onclick="hangUp()">Hang Up</button>
+        <div class="btn-row">
+          <button class="btn-toggle" id="toggleVideo" onclick="toggleVideo()">🎥 Video Off</button>
+          <button class="btn-toggle" id="toggleAudio" onclick="toggleAudio()">🎤 Mute</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ====== FILES PANEL ====== -->
+  <section class="panel" id="panel-files">
+
+    <div class="id-row" id="connectRow">
+      <input type="text" id="filePeerId" placeholder="paste peer ID" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
+      <button class="btn-main" id="connectBtn" onclick="connectToPeer()" disabled>Connect</button>
+    </div>
+    <div class="tab-status" id="fileStatus"></div>
+
+    <div class="connected-bar" id="connectedBar">
+      <span>connected to <strong id="connectedPeerId"></strong></span>
+      <button class="btn-disconnect" onclick="disconnectPeer()">Disconnect</button>
+    </div>
+
+    <div class="incoming" id="fileIncomingBox">
+      <p>📥 Incoming file</p>
+      <div class="fmeta" id="incomingMeta"></div>
+      <button class="btn-accept" onclick="acceptIncoming()">Accept</button>
+      <button class="btn-reject" onclick="rejectIncoming()">Reject</button>
+    </div>
+
+    <div class="dropzone disabled" id="dropzone">
+      <span class="icon">📁</span>
+      <span id="dropzoneText">connect to a peer to send files</span>
+      <input type="file" id="fileInput" multiple hidden>
+    </div>
+
+    <div class="queue" id="queue"></div>
+  </section>
 
   <div class="log" id="log"></div>
 </div>
 
 <script>
 const $ = id => document.getElementById(id);
+
+// ================================================================
+// SHARED
+// ================================================================
+
+function log(msg) {
+  const p = document.createElement('p');
+  p.textContent = `[${new Date().toLocaleTimeString()}] ${msg}`;
+  $('log').prepend(p);
+}
+
+// signaling state of the shared Peer: 'connecting' | 'online' | 'reconnecting'
+function setSignal(state) {
+  const map = {
+    connecting:   ['offline', '● connecting'],
+    online:       ['online',  '● online'],
+    reconnecting: ['offline', '● reconnecting...']
+  };
+  const [cls, text] = map[state];
+  const span = document.createElement('span');
+  span.className = cls;
+  span.textContent = text;
+  $('statusText').replaceChildren(span);
+}
+
+function setTabStatus(elId, cls, text) {
+  const el = $(elId);
+  el.className = 'tab-status' + (cls ? ' ' + cls : '');
+  el.textContent = text || '';
+}
+
+// ---- TABS ----
+
+let activeTab = 'call';
+
+function showTab(name) {
+  activeTab = name;
+  document.querySelectorAll('.tab').forEach(b => {
+    const on = b.dataset.tab === name;
+    b.classList.toggle('active', on);
+    if (on) b.classList.remove('notify');
+  });
+  document.querySelectorAll('.panel').forEach(p => p.classList.toggle('active', p.id === 'panel-' + name));
+  history.replaceState(null, '', '#' + name);
+}
+
+// flag activity on a tab the user is not looking at
+function notifyTab(name) {
+  if (activeTab !== name) document.querySelector(`.tab[data-tab="${name}"]`).classList.add('notify');
+}
+
+// ---- COPY ----
+
+function copyId() {
+  const id = $('myPeerId').textContent;
+  if (id === 'connecting...') return;
+  const done = () => {
+    $('copyHint').textContent = 'copied!';
+    setTimeout(() => { $('copyHint').textContent = 'tap to copy'; }, 2000);
+  };
+  navigator.clipboard.writeText(id).then(done).catch(() => {
+    const ta = document.createElement('textarea');
+    ta.value = id;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    document.execCommand('copy');
+    document.body.removeChild(ta);
+    done();
+  });
+}
+
+// prefill the other tab's ID field, so call <-> files with the same peer needs no re-paste
+function rememberPeer(id) {
+  if (!$('callPeerId').value.trim()) $('callPeerId').value = id;
+  if (!$('filePeerId').value.trim()) $('filePeerId').value = id;
+}
+
+// ================================================================
+// PEER (one PeerJS instance, one ID, used for both media calls and data connections)
+// ================================================================
+
+let peer = null;
+let peerId = null;
+let lastPeerAction = null; // 'call' | 'files' — who to blame for a 'peer-unavailable' error
+
+function initPeer() {
+  // Self-hosted PeerServer on NodePulse — proxied via nginx, same host/port as the page.
+  peer = new Peer(undefined, {
+    host: location.hostname,
+    port: location.port ? parseInt(location.port) : (location.protocol === 'https:' ? 443 : 80),
+    path: '/peerjs',
+    secure: location.protocol === 'https:'
+  });
+
+  peer.on('open', id => {
+    peerId = id;
+    $('myPeerId').textContent = id;
+    setSignal('online');
+    $('connectBtn').disabled = false;
+    refreshCallButton();
+    log('online — ID: ' + id);
+  });
+
+  peer.on('call', onIncomingCall);
+  peer.on('connection', onIncomingConnection);
+
+  peer.on('disconnected', () => {
+    setSignal('reconnecting');
+    log('disconnected — reconnecting');
+    if (!peer.destroyed) peer.reconnect();
+  });
+
+  peer.on('error', err => {
+    log('error: ' + err.type);
+    if (err.type === 'peer-unavailable') {
+      if (lastPeerAction === 'call' && currentCall) {
+        endCall();
+      } else if (lastPeerAction === 'files' && conn && !conn.open) {
+        conn.close();
+        resetConnectionUI();
+      }
+      alert('Peer not found. Check the ID.');
+    }
+  });
+}
+
+// ================================================================
+// CALL
+// ================================================================
+
+let localStream = null, currentCall = null, incomingCall = null;
+let videoEnabled = true, audioEnabled = true, isVideoMode = true;
+let callTimer = null, callSeconds = 0;
+
+const ringtone = new Audio('ringtone.mp3');
+ringtone.loop = true;
+
+function startRingtone() {
+  ringtone.currentTime = 0;
+  ringtone.play().catch(() => {});
+}
+
+function stopRingtone() {
+  ringtone.pause();
+  ringtone.currentTime = 0;
+}
+
+// ---- SETUP ----
+
+async function acquireMedia(withVideo) {
+  const constraints = withVideo
+    ? { video: { facingMode: 'user' }, audio: true }
+    : { video: false, audio: true };
+  localStream = await navigator.mediaDevices.getUserMedia(constraints);
+  isVideoMode = withVideo;
+  videoEnabled = withVideo;
+  audioEnabled = true;
+  showCallUi();
+}
+
+async function enterWithVideo() {
+  try {
+    await acquireMedia(true);
+  } catch (e) {
+    showPermError('Camera or microphone blocked. On mobile: tap the lock/info icon in the address bar → Site settings → allow Camera and Microphone, then reload.');
+  }
+}
+
+async function enterAudioOnly() {
+  try {
+    await acquireMedia(false);
+  } catch (e) {
+    showPermError('Microphone blocked. On mobile: tap the lock/info icon in the address bar → Site settings → allow Microphone, then reload.');
+  }
+}
+
+function showPermError(msg) {
+  $('permError').textContent = msg;
+  $('permError').style.display = 'block';
+}
+
+function showCallUi() {
+  $('callSetup').style.display = 'none';
+  $('callUi').style.display = 'flex';
+  $('localVideo').srcObject = localStream;
+  $('callUi').classList.toggle('audio-only', !isVideoMode);
+  $('videoContainer').classList.toggle('compact', !isVideoMode);
+  $('modeBadge').textContent = isVideoMode ? 'video + audio' : 'audio only';
+  $('toggleVideo').style.display = isVideoMode ? '' : 'none';
+  log('media ready — ' + (isVideoMode ? 'video + audio' : 'audio only'));
+  refreshCallButton();
+}
+
+function refreshCallButton() {
+  $('callBtn').disabled = !(peerId && localStream && !currentCall);
+}
+
+// ---- OUTGOING ----
+
+function startCall() {
+  const remoteId = $('callPeerId').value.trim();
+  if (!remoteId || !peer || !localStream || currentCall) return;
+  lastPeerAction = 'call';
+  setTabStatus('callStatus', 'calling', '● calling ' + remoteId + '...');
+  log('calling ' + remoteId);
+  // metadata lets the callee pick audio-only when answering before choosing a mode
+  currentCall = peer.call(remoteId, localStream, { metadata: { video: isVideoMode } });
+  handleCall(currentCall);
+  // shown while ringing too: PeerJS does not notify the caller of a rejected call
+  $('hangupBtn').style.display = 'block';
+  $('callRow').style.display = 'none';
+  refreshCallButton();
+}
+
+// ---- INCOMING ----
+
+function onIncomingCall(call) {
+  if (currentCall || incomingCall) {
+    log('busy — declined call from ' + call.peer);
+    call.close();
+    return;
+  }
+  incomingCall = call;
+  const wantsVideo = !(call.metadata && call.metadata.video === false);
+  $('callerId').textContent = call.peer;
+  $('callerMode').textContent = wantsVideo ? 'video call' : 'audio call';
+  $('callIncomingBox').style.display = 'block';
+  showTab('call');
+  log('incoming call from ' + call.peer);
+  if (navigator.vibrate) navigator.vibrate([200, 100, 200, 100, 200]);
+  startRingtone();
+  call.on('close', () => {
+    if (incomingCall === call) {
+      stopRingtone();
+      $('callIncomingBox').style.display = 'none';
+      incomingCall = null;
+      log('caller hung up before answer');
+    }
+  });
+}
+
+async function acceptCall() {
+  const call = incomingCall;
+  if (!call) return;
+  stopRingtone();
+  $('callIncomingBox').style.display = 'none';
+
+  // answering before a mode was chosen: match the caller, fall back to audio only
+  if (!localStream) {
+    const wantsVideo = !(call.metadata && call.metadata.video === false);
+    try {
+      await acquireMedia(wantsVideo);
+    } catch (e) {
+      if (wantsVideo) {
+        try { await acquireMedia(false); } catch (e2) {}
+      }
+    }
+    if (!localStream) {
+      showPermError('Microphone blocked — the call could not be answered. Allow microphone access in Site settings, then reload.');
+      if (incomingCall === call) { incomingCall = null; call.close(); }
+      log('call dropped — no microphone access');
+      return;
+    }
+  }
+  if (incomingCall !== call) return; // caller hung up while the permission prompt was open
+
+  incomingCall = null;
+  call.answer(localStream);
+  currentCall = call;
+  handleCall(call);
+  $('hangupBtn').style.display = 'block';
+  $('callRow').style.display = 'none';
+  setTabStatus('callStatus', 'calling', '● connecting to ' + call.peer + '...');
+  refreshCallButton();
+  log('call accepted');
+}
+
+function rejectCall() {
+  stopRingtone();
+  $('callIncomingBox').style.display = 'none';
+  if (incomingCall) incomingCall.close();
+  incomingCall = null;
+  log('call rejected');
+}
+
+// ---- ACTIVE CALL ----
+
+function handleCall(call) {
+  call.on('stream', remoteStream => {
+    if (currentCall !== call) return;
+    $('remoteVideo').srcObject = remoteStream;
+    // remote video is shown whenever the other side sends it, regardless of our own mode
+    const hasVideo = remoteStream.getVideoTracks().length > 0;
+    $('remoteVideo').style.display = hasVideo ? 'block' : 'none';
+    $('audioCallUi').classList.toggle('active', !hasVideo);
+    $('videoContainer').classList.toggle('compact', !hasVideo && !isVideoMode);
+    $('noCallMsg').style.display = 'none';
+    setTabStatus('callStatus', 'online', '● in call with ' + call.peer);
+    rememberPeer(call.peer);
+    // 'stream' can fire once per track: start the timer and log only once
+    if (!callTimer) {
+      startCallTimer();
+      log('connected — stream active');
+    }
+  });
+  call.on('close', () => {
+    if (currentCall === call) { endCall(); log('call ended by remote'); }
+  });
+  call.on('error', err => {
+    log('call error: ' + err);
+    if (currentCall === call) endCall();
+  });
+}
+
+function hangUp() {
+  const call = currentCall;
+  endCall();
+  if (call) call.close();
+  log('call ended');
+}
+
+function endCall() {
+  currentCall = null;
+  $('remoteVideo').srcObject = null;
+  $('remoteVideo').style.display = 'none';
+  $('noCallMsg').style.display = 'block';
+  $('hangupBtn').style.display = 'none';
+  $('callRow').style.display = 'flex';
+  $('audioCallUi').classList.remove('active');
+  $('videoContainer').classList.toggle('compact', !isVideoMode);
+  setTabStatus('callStatus', '', '');
+  stopCallTimer();
+  refreshCallButton();
+}
+
+// ---- TIMER ----
+
+function startCallTimer() {
+  callSeconds = 0;
+  $('callTime').textContent = '00:00';
+  callTimer = setInterval(() => {
+    callSeconds++;
+    const m = String(Math.floor(callSeconds / 60)).padStart(2, '0');
+    const s = String(callSeconds % 60).padStart(2, '0');
+    $('callTime').textContent = m + ':' + s;
+  }, 1000);
+}
+
+function stopCallTimer() {
+  if (callTimer) { clearInterval(callTimer); callTimer = null; }
+  callSeconds = 0;
+}
+
+// ---- TOGGLES ----
+
+function toggleVideo() {
+  if (!localStream) return;
+  const track = localStream.getVideoTracks()[0];
+  if (!track) return;
+  videoEnabled = !videoEnabled;
+  track.enabled = videoEnabled;
+  $('toggleVideo').textContent = videoEnabled ? '🎥 Video Off' : '🎥 Video On';
+  $('toggleVideo').classList.toggle('off', !videoEnabled);
+}
+
+function toggleAudio() {
+  if (!localStream) return;
+  const track = localStream.getAudioTracks()[0];
+  if (!track) return;
+  audioEnabled = !audioEnabled;
+  track.enabled = audioEnabled;
+  $('toggleAudio').textContent = audioEnabled ? '🎤 Mute' : '🎤 Unmute';
+  $('toggleAudio').classList.toggle('off', !audioEnabled);
+}
+
+// ================================================================
+// FILES
+// ================================================================
 
 const CHUNK_SIZE = 64 * 1024;
 const BUFFER_HIGH = 8 * 1024 * 1024;
@@ -253,7 +856,7 @@ const BUFFER_LOW = 2 * 1024 * 1024;
 // JS heap the same way, which is what let large transfers exhaust memory before.
 const MEM_BATCH_SIZE = 16 * 1024 * 1024;
 
-let peer, conn;
+let conn = null;
 let lastRemotePeerId = '';
 let sendQueue = [];
 let activeSend = null;
@@ -261,12 +864,6 @@ let activeReceive = null;
 let currentIncoming = null;
 let incomingPendingQueue = [];
 let pendingAcceptResolvers = {};
-
-function log(msg) {
-  const p = document.createElement('p');
-  p.textContent = `[${new Date().toLocaleTimeString()}] ${msg}`;
-  $('log').prepend(p);
-}
 
 function formatBytes(n) {
   if (n < 1024) return n + ' B';
@@ -282,91 +879,38 @@ function formatEta(seconds) {
   return String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
 }
 
-// ---- PEER ----
-
-function initPeer() {
-  peer = new Peer(undefined, {
-    host: location.hostname,
-    port: location.port ? parseInt(location.port) : (location.protocol === 'https:' ? 443 : 80),
-    path: '/peerjs',
-    secure: location.protocol === 'https:'
-  });
-
-  peer.on('open', id => {
-    $('myPeerId').textContent = id;
-    $('statusText').innerHTML = '<span class="online">● online</span>';
-    $('connectBtn').disabled = false;
-    log('online — ID: ' + id);
-  });
-
-  peer.on('connection', c => {
-    if (conn && conn.open) {
-      log('nuova connessione da ' + c.peer + ' — sostituisce quella precedente');
-      conn.close();
-    }
-    wireConnection(c);
-  });
-
-  peer.on('disconnected', () => {
-    $('statusText').innerHTML = '<span class="offline">● reconnecting...</span>';
-    log('disconnected — reconnecting');
-    peer.reconnect();
-  });
-
-  peer.on('error', err => {
-    log('error: ' + err.type);
-    if (err.type === 'peer-unavailable') {
-      alert('Peer non trovato. Controlla l\'ID.');
-    }
-  });
-}
-
-initPeer();
-
-// ---- COPY ----
-
-function copyId() {
-  const id = $('myPeerId').textContent;
-  if (id === 'connecting...') return;
-  navigator.clipboard.writeText(id).then(() => {
-    $('copyHint').textContent = 'copied!';
-    setTimeout(() => { $('copyHint').textContent = 'tap to copy'; }, 2000);
-  }).catch(() => {
-    const ta = document.createElement('textarea');
-    ta.value = id;
-    ta.style.position = 'fixed';
-    ta.style.opacity = '0';
-    document.body.appendChild(ta);
-    ta.focus();
-    ta.select();
-    document.execCommand('copy');
-    document.body.removeChild(ta);
-    $('copyHint').textContent = 'copied!';
-    setTimeout(() => { $('copyHint').textContent = 'tap to copy'; }, 2000);
-  });
-}
-
 // ---- CONNECTION ----
 
+function onIncomingConnection(c) {
+  if (conn && conn.open) {
+    log('new connection from ' + c.peer + ' — replaces the previous one');
+    conn.close();
+  }
+  notifyTab('files');
+  wireConnection(c);
+}
+
 function connectToPeer() {
-  const remoteId = $('remotePeerId').value.trim();
-  if (!remoteId) return;
-  $('statusText').innerHTML = '<span class="calling">● connecting...</span>';
-  log('connessione a ' + remoteId);
+  const remoteId = $('filePeerId').value.trim();
+  if (!remoteId || !peer) return;
+  lastPeerAction = 'files';
+  setTabStatus('fileStatus', 'calling', '● connecting to ' + remoteId + '...');
+  log('connecting to ' + remoteId);
   wireConnection(peer.connect(remoteId, { reliable: true }));
 }
 
 function wireConnection(c) {
   conn = c;
   conn.on('open', () => {
-    $('statusText').innerHTML = '<span class="online">● online</span>';
+    setTabStatus('fileStatus', '', '');
     $('connectRow').style.display = 'none';
     $('connectedBar').style.display = 'flex';
     $('connectedPeerId').textContent = conn.peer;
     $('dropzone').classList.remove('disabled');
-    $('dropzoneText').textContent = 'clicca o trascina i file qui';
-    log('connesso a ' + conn.peer);
+    $('dropzoneText').textContent = 'click or drop files here';
+    log('connected to ' + conn.peer);
     lastRemotePeerId = conn.peer;
+    rememberPeer(conn.peer);
     sendNextInQueue();
     showNextIncoming();
     announceResume();
@@ -374,7 +918,7 @@ function wireConnection(c) {
   conn.on('data', handleData);
   conn.on('close', () => {
     if (conn === c) {
-      log('peer disconnesso');
+      log('peer disconnected');
       handleConnectionLost();
     }
   });
@@ -385,13 +929,13 @@ function disconnectPeer() {
   // explicit user disconnect: give up on any in-flight transfer instead of leaving it "paused"
   if (activeSend) {
     activeSend.cancelled = true;
-    updateRowStatus(activeSend.id, 'annullato');
+    updateRowStatus(activeSend.id, 'cancelled');
     removeCancelBtn(activeSend.id);
     activeSend = null;
   }
   if (activeReceive) {
     if (activeReceive.mode === 'stream' && activeReceive.writer) activeReceive.writer.abort().catch(() => {});
-    updateRowStatus(activeReceive.id, 'annullato');
+    updateRowStatus(activeReceive.id, 'cancelled');
     removeCancelBtn(activeReceive.id);
     activeReceive = null;
     showNextIncoming();
@@ -405,41 +949,44 @@ function disconnectPeer() {
 function handleConnectionLost() {
   if (conn) lastRemotePeerId = conn.peer;
   if (activeSend && !activeSend.cancelled) {
-    updateRowStatus(activeSend.id, 'connessione persa — riconnetti per riprendere');
+    updateRowStatus(activeSend.id, 'connection lost — reconnect to resume');
     markRowPaused(activeSend.id);
   }
   if (activeReceive) {
-    updateRowStatus(activeReceive.id, 'connessione persa — riconnetti per riprendere');
+    updateRowStatus(activeReceive.id, 'connection lost — reconnect to resume');
     markRowPaused(activeReceive.id);
   }
   resetConnectionUI();
-  if (lastRemotePeerId) $('remotePeerId').value = lastRemotePeerId;
+  if (lastRemotePeerId) $('filePeerId').value = lastRemotePeerId;
 }
 
 // after reconnecting to the same peer, ask them to resume any incoming file that
 // was left partway through — receivedBytes is the source of truth for where to continue
 function announceResume() {
   if (activeReceive && activeReceive.received > 0 && activeReceive.received < activeReceive.size) {
-    log('richiesta ripresa per "' + activeReceive.name + '"');
+    log('requesting resume of "' + activeReceive.name + '"');
     activeReceive.rateBaseline = { bytes: activeReceive.received, time: Date.now() };
     conn.send({ type: 'resume-request', id: activeReceive.id, receivedBytes: activeReceive.received });
-    updateRowStatus(activeReceive.id, 'ripresa in corso...');
+    updateRowStatus(activeReceive.id, 'resuming...');
   }
 }
 
 function resetConnectionUI() {
   conn = null;
-  $('statusText').innerHTML = '<span class="online">● online</span>';
+  setTabStatus('fileStatus', '', '');
   $('connectRow').style.display = 'flex';
   $('connectedBar').style.display = 'none';
   $('dropzone').classList.add('disabled');
-  $('dropzoneText').textContent = 'connettiti a un peer per inviare file';
+  $('dropzoneText').textContent = 'connect to a peer to send files';
 }
 
 // ---- DROPZONE ----
 
 const dropzone = $('dropzone');
 const fileInput = $('fileInput');
+
+dropzone.addEventListener('click', () => fileInput.click());
+fileInput.addEventListener('change', () => handleFiles(fileInput.files));
 
 ['dragover', 'dragenter'].forEach(evt => {
   dropzone.addEventListener(evt, e => {
@@ -464,26 +1011,44 @@ function handleFiles(fileList) {
   sendNextInQueue();
 }
 
-// ---- SEND ----
+// ---- QUEUE ROWS ----
 
 function makeId() {
   return 'f' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 }
 
+function mk(tag, cls, text) {
+  const el = document.createElement(tag);
+  if (cls) el.className = cls;
+  if (text !== undefined) el.textContent = text;
+  return el;
+}
+
+// built with DOM nodes, never innerHTML: name and id come from the remote peer
 function addQueueRow(id, dir, name, size) {
-  const row = document.createElement('div');
-  row.className = 'queue-row';
+  const row = mk('div', 'queue-row');
   row.id = 'row-' + id;
-  row.innerHTML = `
-    <div class="qr-top">
-      <span class="dir">${dir === 'up' ? '⬆️' : '⬇️'}</span>
-      <span class="qname">${name}</span>
-      <span class="qsize">${formatBytes(size)}</span>
-      <button class="btn-cancel-row" id="cancel-${id}" onclick="cancelTransfer('${id}')">Annulla</button>
-    </div>
-    <div class="progress-track"><div class="progress-fill" id="fill-${id}"></div></div>
-    <div class="qr-status" id="status-${id}">in coda...</div>
-  `;
+
+  const top = mk('div', 'qr-top');
+  top.append(
+    mk('span', 'dir', dir === 'up' ? '⬆️' : '⬇️'),
+    mk('span', 'qname', name),
+    mk('span', 'qsize', formatBytes(size))
+  );
+  const cancel = mk('button', 'btn-cancel-row', 'Cancel');
+  cancel.id = 'cancel-' + id;
+  cancel.addEventListener('click', () => cancelTransfer(id));
+  top.append(cancel);
+
+  const track = mk('div', 'progress-track');
+  const fill = mk('div', 'progress-fill');
+  fill.id = 'fill-' + id;
+  track.append(fill);
+
+  const status = mk('div', 'qr-status', 'queued...');
+  status.id = 'status-' + id;
+
+  row.append(top, track, status);
   $('queue').prepend(row);
 }
 
@@ -517,27 +1082,29 @@ function markRowPaused(id) {
   if (fill) fill.classList.add('paused');
 }
 
+// ---- SEND ----
+
 async function sendNextInQueue() {
   if (activeSend || sendQueue.length === 0 || !conn || !conn.open) return;
   const file = sendQueue.shift();
   const id = makeId();
   activeSend = { id, file, name: file.name, size: file.size, cancelled: false };
   addQueueRow(id, 'up', file.name, file.size);
-  updateRowStatus(id, 'in attesa di accettazione...');
+  updateRowStatus(id, 'waiting for the peer to accept...');
   conn.send({ type: 'file-meta', id, name: file.name, size: file.size, mime: file.type || 'application/octet-stream' });
 
   const accepted = await new Promise(resolve => { pendingAcceptResolvers[id] = resolve; });
   delete pendingAcceptResolvers[id];
 
   if (activeSend.cancelled) {
-    updateRowStatus(id, 'annullato');
+    updateRowStatus(id, 'cancelled');
     removeCancelBtn(id);
     activeSend = null;
     sendNextInQueue();
     return;
   }
   if (!accepted) {
-    updateRowStatus(id, 'rifiutato dal peer');
+    updateRowStatus(id, 'rejected by the peer');
     removeCancelBtn(id);
     activeSend = null;
     sendNextInQueue();
@@ -546,8 +1113,8 @@ async function sendNextInQueue() {
 
   activeSend.startTime = Date.now();
   activeSend.rateBaseline = { bytes: 0, time: activeSend.startTime };
-  updateRowStatus(id, 'invio in corso...');
-  log('invio "' + file.name + '" a ' + conn.peer);
+  updateRowStatus(id, 'sending...');
+  log('sending "' + file.name + '" to ' + conn.peer);
   const result = await sendFileChunks(activeSend, 0);
   if (result !== 'paused') {
     activeSend = null;
@@ -562,9 +1129,9 @@ async function handleResumeRequest(data) {
     if (conn && conn.open) conn.send({ type: 'resume-unavailable', id: data.id });
     return;
   }
-  log('ripresa invio "' + activeSend.file.name + '" da ' + formatBytes(data.receivedBytes));
+  log('resuming "' + activeSend.file.name + '" from ' + formatBytes(data.receivedBytes));
   activeSend.rateBaseline = { bytes: data.receivedBytes, time: Date.now() };
-  updateRowStatus(activeSend.id, 'ripresa invio...');
+  updateRowStatus(activeSend.id, 'resuming send...');
   const result = await sendFileChunks(activeSend, data.receivedBytes);
   if (result !== 'paused') {
     activeSend = null;
@@ -574,8 +1141,8 @@ async function handleResumeRequest(data) {
 
 function handleResumeUnavailable(id) {
   if (activeReceive && activeReceive.id === id) {
-    log('impossibile riprendere "' + activeReceive.name + '" — il mittente non ha più il file');
-    updateRowStatus(id, 'impossibile riprendere — richiedi un nuovo invio');
+    log('cannot resume "' + activeReceive.name + '" — the sender no longer has the file');
+    updateRowStatus(id, 'cannot resume — ask for a new send');
     removeCancelBtn(id);
     if (activeReceive.mode === 'stream' && activeReceive.writer) activeReceive.writer.abort().catch(() => {});
     activeReceive = null;
@@ -601,18 +1168,18 @@ async function sendFileChunks(transfer, startOffset) {
   while (offset < size) {
     if (transfer.cancelled) {
       if (conn && conn.open) conn.send({ type: 'file-cancel', id });
-      updateRowStatus(id, 'annullato');
+      updateRowStatus(id, 'cancelled');
       removeCancelBtn(id);
       return 'cancelled';
     }
     if (!conn || !conn.open) {
-      updateRowStatus(id, 'connessione persa — in attesa di riconnessione');
+      updateRowStatus(id, 'connection lost — waiting to reconnect');
       markRowPaused(id);
       return 'paused';
     }
     await waitForBufferedAmountLow();
     if (!conn || !conn.open) {
-      updateRowStatus(id, 'connessione persa — in attesa di riconnessione');
+      updateRowStatus(id, 'connection lost — waiting to reconnect');
       markRowPaused(id);
       return 'paused';
     }
@@ -621,7 +1188,7 @@ async function sendFileChunks(transfer, startOffset) {
     try {
       conn.send(buf);
     } catch (e) {
-      updateRowStatus(id, 'connessione persa — in attesa di riconnessione');
+      updateRowStatus(id, 'connection lost — waiting to reconnect');
       markRowPaused(id);
       return 'paused';
     }
@@ -629,9 +1196,9 @@ async function sendFileChunks(transfer, startOffset) {
     updateProgress(id, offset, size, transfer.startTime, transfer.rateBaseline);
   }
   if (conn && conn.open) conn.send({ type: 'file-end', id });
-  updateRowStatus(id, 'inviato ✓');
+  updateRowStatus(id, 'sent ✓');
   removeCancelBtn(id);
-  log('"' + file.name + '" inviato');
+  log('"' + file.name + '" sent');
   return 'done';
 }
 
@@ -656,6 +1223,7 @@ function handleData(data) {
 }
 
 function onIncomingMeta(meta) {
+  notifyTab('files');
   if (currentIncoming || activeReceive) {
     incomingPendingQueue.push(meta);
     return;
@@ -666,7 +1234,7 @@ function onIncomingMeta(meta) {
 function showIncoming(meta) {
   currentIncoming = meta;
   $('incomingMeta').textContent = meta.name + ' — ' + formatBytes(meta.size);
-  $('incomingBox').style.display = 'block';
+  $('fileIncomingBox').style.display = 'block';
 }
 
 function showNextIncoming() {
@@ -676,11 +1244,12 @@ function showNextIncoming() {
 
 async function acceptIncoming() {
   const meta = currentIncoming;
+  if (!meta) return;
   currentIncoming = null;
-  $('incomingBox').style.display = 'none';
+  $('fileIncomingBox').style.display = 'none';
 
   addQueueRow(meta.id, 'down', meta.name, meta.size);
-  updateRowStatus(meta.id, 'preparazione...');
+  updateRowStatus(meta.id, 'preparing...');
 
   const t = { id: meta.id, name: meta.name, size: meta.size, mime: meta.mime, received: 0 };
   try {
@@ -697,9 +1266,9 @@ async function acceptIncoming() {
       t.mode = 'memory';
     }
   } catch (e) {
-    log('salvataggio annullato: ' + meta.name);
+    log('save cancelled: ' + meta.name);
     if (conn && conn.open) conn.send({ type: 'file-reject', id: meta.id });
-    updateRowStatus(meta.id, 'annullato');
+    updateRowStatus(meta.id, 'cancelled');
     removeCancelBtn(meta.id);
     showNextIncoming();
     return;
@@ -709,14 +1278,15 @@ async function acceptIncoming() {
   t.rateBaseline = { bytes: 0, time: t.startTime };
   activeReceive = t;
   if (conn && conn.open) conn.send({ type: 'file-accept', id: meta.id });
-  updateRowStatus(meta.id, 'ricezione in corso...');
-  log('ricezione "' + meta.name + '" da ' + conn.peer);
+  updateRowStatus(meta.id, 'receiving...');
+  log('receiving "' + meta.name + '"' + (conn ? ' from ' + conn.peer : ''));
 }
 
 function rejectIncoming() {
   const meta = currentIncoming;
+  if (!meta) return;
   currentIncoming = null;
-  $('incomingBox').style.display = 'none';
+  $('fileIncomingBox').style.display = 'none';
   if (conn && conn.open) conn.send({ type: 'file-reject', id: meta.id });
   showNextIncoming();
 }
@@ -725,7 +1295,7 @@ function onChunk(buf) {
   const t = activeReceive;
   if (!t) return;
   if (t.mode === 'stream') {
-    t.writer.write(buf).catch(e => log('errore scrittura su disco: ' + e));
+    t.writer.write(buf).catch(e => log('disk write error: ' + e));
   } else {
     t.pendingRaw.push(new Uint8Array(buf));
     t.pendingRawSize += buf.byteLength;
@@ -754,10 +1324,10 @@ async function onFileEnd(id) {
       t.blobParts = null;
       triggerDownload(blob, t.name);
     }
-    updateRowStatus(id, 'ricevuto ✓');
-    log('"' + t.name + '" ricevuto');
+    updateRowStatus(id, 'received ✓');
+    log('"' + t.name + '" received');
   } catch (e) {
-    updateRowStatus(id, 'errore salvataggio file');
+    updateRowStatus(id, 'error saving file');
   }
   removeCancelBtn(id);
   activeReceive = null;
@@ -785,7 +1355,7 @@ async function onRemoteCancel(id) {
     if (t.mode === 'stream' && t.writer) {
       try { await t.writer.abort(); } catch (e) {}
     }
-    updateRowStatus(id, 'annullato dal mittente');
+    updateRowStatus(id, 'cancelled by the sender');
     removeCancelBtn(id);
     activeReceive = null;
     showNextIncoming();
@@ -796,7 +1366,7 @@ function cancelTransfer(id) {
   if (activeSend && activeSend.id === id) {
     if (!conn || !conn.open) {
       // no live connection to notice the cancel flag — finalize locally right away
-      updateRowStatus(id, 'annullato');
+      updateRowStatus(id, 'cancelled');
       removeCancelBtn(id);
       activeSend = null;
       sendNextInQueue();
@@ -810,6 +1380,36 @@ function cancelTransfer(id) {
     onRemoteCancel(id);
   }
 }
+
+// ================================================================
+// STARTUP
+// ================================================================
+
+// WebRTC cannot work over Tor: Tor Browser disables it (and camera/mic with it), and in
+// any other browser it would send UDP outside Tor, exposing the user's real IP.
+// So on an .onion origin the Peer is never created, even if the API happens to exist.
+(function start() {
+  const viaOnion = /\.onion$/i.test(location.hostname);
+  const hasWebRTC = typeof RTCPeerConnection !== 'undefined';
+
+  if (viaOnion || !hasWebRTC) {
+    $('app').style.display = 'none';
+    $('unavailable').style.display = 'block';
+    if (viaOnion) {
+      $('unavailIcon').textContent = '🧅';
+      $('unavailTitle').textContent = 'P2P is not available over Tor';
+      $('unavailText').textContent = 'Calls and file transfer run on WebRTC. Tor Browser turns WebRTC off, and in any other browser it would leave the Tor network and reveal your real IP address. Open this page from the node\'s clearnet address instead.';
+    } else {
+      $('unavailIcon').textContent = '🚫';
+      $('unavailTitle').textContent = 'WebRTC is disabled in this browser';
+      $('unavailText').textContent = 'Calls and file transfer need WebRTC. Enable it in the browser settings, or open this page with another browser.';
+    }
+    return;
+  }
+
+  showTab(location.hash === '#files' ? 'files' : 'call');
+  initPeer();
+})();
 </script>
 </body>
 </html>
