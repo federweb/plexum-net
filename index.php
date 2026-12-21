@@ -515,6 +515,18 @@ if ($np_node_id && file_exists($np_directory_file)) {
             <div class="card-arrow">Open &rarr;</div>
         </a>
         <?php endif; ?>
+
+        <?php if (is_dir(__DIR__ . '/desktop')): ?>
+        <!-- PulseDesktop -->
+        <a href="desktop/" target="_blank" rel="noopener" class="card desktop" aria-label="Open PulseDesktop">
+            <div class="card-icon">&#x1F310;</div>
+            <div>
+                <div class="card-title">PulseDesktop</div>
+                <div class="card-desc">A server-side browsing solution powered by Openbox and Xvnc. Run a real desktop environment on your server and access it via any web browser</div>
+            </div>
+            <div class="card-arrow">Open &rarr;</div>
+        </a>
+        <?php endif; ?>
             </div>
         </section>
 
@@ -525,30 +537,6 @@ if ($np_node_id && file_exists($np_directory_file)) {
                 <span class="section-note">Open to anyone</span>
             </div>
             <div class="grid">
-        <?php if (is_dir(__DIR__ . '/securenotes')): ?>
-        <!-- Secure Notes (replaces PinBoard, Secure Share, Keychain) -->
-        <a href="securenotes/" class="card securenotes" aria-label="Open Secure Notes">
-            <div class="card-icon">&#x1F4DD;</div>
-            <div>
-                <div class="card-title">Secure Notes</div>
-                <div class="card-desc">A public board of notes that self-destruct after a set time or number of views, plus secret links and private password-protected notes encrypted in your browser.</div>
-            </div>
-            <div class="card-arrow">Open &rarr;</div>
-        </a>
-        <?php endif; ?>
-
-        <?php if (is_dir(__DIR__ . '/blog')): ?>
-        <!-- Blog -->
-        <a href="blog/" class="card blog" aria-label="Open Blog">
-            <div class="card-icon">&#x270D;</div>
-            <div>
-                <div class="card-title">Blog</div>
-                <div class="card-desc">Flat-file microblog with markdown, tags, image embedding and public comments. Zero dependencies.</div>
-            </div>
-            <div class="card-arrow">Open &rarr;</div>
-        </a>
-        <?php endif; ?>
-
         <?php if (is_dir(__DIR__ . '/monitor')): ?>
         <!-- Node Monitor -->
         <a href="monitor/" class="card monitor" aria-label="Node Monitor">
@@ -573,13 +561,25 @@ if ($np_node_id && file_exists($np_directory_file)) {
         </a>
         <?php endif; ?>
 
-        <?php if (is_dir(__DIR__ . '/desktop')): ?>
-        <!-- PulseDesktop -->
-        <a href="desktop/" target="_blank" rel="noopener" class="card desktop" aria-label="Open PulseDesktop">
-            <div class="card-icon">&#x1F310;</div>
+        <?php if (is_dir(__DIR__ . '/p2p')): ?>
+        <!-- p2p -->
+        <a href="p2p/" target="_blank" class="card p2p" aria-label="Open PulseSend">
+            <div class="card-icon">&#x1F4E4;</div>
             <div>
-                <div class="card-title">PulseDesktop</div>
-                <div class="card-desc">A server-side browsing solution powered by Openbox and Xvnc. Run a real desktop environment on your server and access it via any web browser</div>
+                <div class="card-title">P2P</div>
+                <div class="card-desc">Large file peer-to-peer transfer, directly between two browsers, with client NAT resolution handled on-node.</div>
+            </div>
+            <div class="card-arrow">Open &rarr;</div>
+        </a>
+        <?php endif; ?>
+
+        <?php if (is_dir(__DIR__ . '/securenotes')): ?>
+        <!-- Secure Notes (replaces PinBoard, Secure Share, Keychain) -->
+        <a href="securenotes/" class="card securenotes" aria-label="Open Secure Notes">
+            <div class="card-icon">&#x1F4DD;</div>
+            <div>
+                <div class="card-title">Secure Notes</div>
+                <div class="card-desc">A public board of notes that self-destruct after a set time or number of views, plus secret links and private password-protected notes encrypted in your browser.</div>
             </div>
             <div class="card-arrow">Open &rarr;</div>
         </a>
@@ -609,13 +609,13 @@ if ($np_node_id && file_exists($np_directory_file)) {
         </a>
         <?php endif; ?>
 
-        <?php if (is_dir(__DIR__ . '/p2p')): ?>
-        <!-- p2p -->
-        <a href="p2p/" target="_blank" class="card p2p" aria-label="Open PulseSend">
-            <div class="card-icon">&#x1F4E4;</div>
+        <?php if (is_dir(__DIR__ . '/blog')): ?>
+        <!-- Blog -->
+        <a href="blog/" class="card blog" aria-label="Open Blog">
+            <div class="card-icon">&#x270D;</div>
             <div>
-                <div class="card-title">P2P</div>
-                <div class="card-desc">Large file peer-to-peer transfer, directly between two browsers, with client NAT resolution handled on-node.</div>
+                <div class="card-title">Blog</div>
+                <div class="card-desc">Flat-file microblog with markdown, tags, image embedding and public comments. Zero dependencies.</div>
             </div>
             <div class="card-arrow">Open &rarr;</div>
         </a>
