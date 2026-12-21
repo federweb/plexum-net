@@ -88,6 +88,22 @@ if ($np_node_id && file_exists($np_directory_file)) {
             background-clip: text;
         }
 
+        /* Node identicon shown before the title (only once the node has its id) */
+        header .logo-node-icon {
+            display: inline-block;
+            width: 1.1em;
+            height: 1.1em;
+            margin-right: .4em;
+            vertical-align: middle;
+            position: relative;
+            top: -.08em;
+        }
+        header .logo-node-icon svg {
+            display: block;
+            width: 100%;
+            height: 100%;
+        }
+
         header .pulse-dot {
             display: inline-block;
             width: 10px;
@@ -362,7 +378,7 @@ if ($np_node_id && file_exists($np_directory_file)) {
     </a>
 
     <header>
-        <div class="logo">NODEPULSE<span class="pulse-dot"></span></div>
+        <div class="logo"><?php if ($np_node_id): ?><span class="logo-node-icon" data-node-icon="<?php echo htmlspecialchars($np_node_id); ?>" data-node-icon-size="40"></span><?php endif; ?>NODEPULSE<span class="pulse-dot"></span></div>
         <div class="subtitle-row">
             <p class="subtitle">n e t w o r k</p>
             <?php if ($np_is_logged_in): ?>
@@ -590,6 +606,10 @@ if ($np_node_id && file_exists($np_directory_file)) {
     </footer>
 
 <script src="/nodepulse-sw.js"></script>
+<?php if ($np_node_id): ?>
+<script src="/monitor/node-icon.js"></script>
+<script>if (window.NodeIcon) NodeIcon.render(document.querySelector('header'));</script>
+<?php endif; ?>
 <script>
 (function () {
     var el = document.getElementById('np-node-id-item');
