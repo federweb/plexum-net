@@ -271,14 +271,18 @@ with open(conf) as f:
     lines = f.readlines()
 
 # The two blocks to inject (nginx variables: $ has no Python meaning here)
-# $real_scheme is set at server level so it's available inside the location blocks below.
-# $host strips any port; $http_host and $scheme see the backend :8080/http and break redirects.
+# $real_scheme / $redirect_host are set at server level so they're available
+# inside the location blocks below.
 EXACT_BLOCK = '''\
         # Cloudflare Tunnel speaks plain HTTP to nginx; read real scheme from X-Forwarded-Proto.
-        # $host never includes the port; $http_host may include :8080 on direct backend access.
+        # Tunnel requests always carry X-Forwarded-Proto (added by cloudflared) -> $host
+        # (public hostname, never has a port). Direct access (localhost:8080) and onion
+        # don't -> $http_host, so redirects keep the :8080 port.
         set $real_scheme $scheme;
+        set $redirect_host $http_host;
         if ($http_x_forwarded_proto = "https") {
             set $real_scheme "https";
+            set $redirect_host $host;
         }
 
         # NodePulse Desktop — Openbox via noVNC (WebSocket proxy)
@@ -313,7 +317,7 @@ EXACT_BLOCK = '''\
         }
 
         location @desktop_login {
-            return 302 $real_scheme://$host/cli-login.php?return=$request_uri;
+            return 302 $real_scheme://$redirect_host/cli-login.php?return=$request_uri;
         }
 
 '''
@@ -367,8 +371,10 @@ PYEOF
     ok "nginx desktop location blocks added"
 fi
 
-# ── 7b: real-scheme + $host fix (idempotent — runs on old installs too) ──────
-if grep -q 'real_scheme' "$NGINX_CONF"; then
+# ── 7b: real-scheme + $redirect_host fix (idempotent — runs on old installs too) ──
+# Older installs have $real_scheme but redirect to $host, which drops the :8080
+# port on direct access (localhost / LAN) -> upgraded here to $redirect_host.
+if grep -q 'redirect_host' "$NGINX_CONF"; then
     skip "nginx real-scheme fix already applied"
 else
     cp "$NGINX_CONF" "$NGINX_CONF.bak.realscheme"
@@ -381,50 +387,65 @@ conf = '/data/data/com.termux/files/usr/etc/nginx/nginx.conf'
 with open(conf) as f:
     content = f.read()
 
-# 8-space indent to match Termux server { } indent style
-SCHEME_BLOCK = (
-    '        # Cloudflare Tunnel speaks plain HTTP to nginx; read real scheme from X-Forwarded-Proto.\n'
-    '        # $host never includes the port; $http_host may include :8080 on direct backend access.\n'
-    '        set $real_scheme $scheme;\n'
-    '        if ($http_x_forwarded_proto = "https") {\n'
-    '            set $real_scheme "https";\n'
-    '        }\n'
-    '\n'
-)
-
-# Prefer injecting right before the NodePulse Desktop comment block (we own it).
-anchor1 = re.compile(r'^\s*# NodePulse Desktop — Openbox via noVNC', re.MULTILINE)
-m = anchor1.search(content)
-if m:
-    content = content[:m.start()] + SCHEME_BLOCK + content[m.start():]
+if 'real_scheme' in content:
+    # Old real-scheme block: add $redirect_host next to each $real_scheme set
+    content = re.sub(r'^([ \t]*)set \$real_scheme \$scheme;\n',
+                     r'\g<0>\1set $redirect_host $http_host;\n',
+                     content, count=1, flags=re.MULTILINE)
+    content = re.sub(r'^([ \t]*)set \$real_scheme "https";\n',
+                     r'\g<0>\1set $redirect_host $host;\n',
+                     content, count=1, flags=re.MULTILINE)
+    # $real_scheme://$host -> $real_scheme://$redirect_host in all return directives
+    content = re.sub(r'\$real_scheme://\$host\b', r'$real_scheme://$redirect_host', content)
 else:
-    # Fallback: inject right before the exact-match location block.
-    anchor2 = re.compile(r'^\s*location = /desktop/', re.MULTILINE)
-    m2 = anchor2.search(content)
-    if not m2:
-        print("ERROR: cannot find injection point for SCHEME_BLOCK", file=sys.stderr)
-        sys.exit(1)
-    content = content[:m2.start()] + SCHEME_BLOCK + content[m2.start():]
+    # 8-space indent to match Termux server { } indent style
+    SCHEME_BLOCK = (
+        '        # Cloudflare Tunnel speaks plain HTTP to nginx; read real scheme from X-Forwarded-Proto.\n'
+        '        # Tunnel requests carry X-Forwarded-Proto -> $host (public name, no port);\n'
+        '        # direct access (localhost:8080) and onion -> $http_host, so redirects keep the port.\n'
+        '        set $real_scheme $scheme;\n'
+        '        set $redirect_host $http_host;\n'
+        '        if ($http_x_forwarded_proto = "https") {\n'
+        '            set $real_scheme "https";\n'
+        '            set $redirect_host $host;\n'
+        '        }\n'
+        '\n'
+    )
 
-if 'real_scheme' not in content:
-    print("ERROR: SCHEME_BLOCK injection failed", file=sys.stderr)
+    # Prefer injecting right before the NodePulse Desktop comment block (we own it).
+    anchor1 = re.compile(r'^\s*# NodePulse Desktop — Openbox via noVNC', re.MULTILINE)
+    m = anchor1.search(content)
+    if m:
+        content = content[:m.start()] + SCHEME_BLOCK + content[m.start():]
+    else:
+        # Fallback: inject right before the exact-match location block.
+        anchor2 = re.compile(r'^\s*location = /desktop/', re.MULTILINE)
+        m2 = anchor2.search(content)
+        if not m2:
+            print("ERROR: cannot find injection point for SCHEME_BLOCK", file=sys.stderr)
+            sys.exit(1)
+        content = content[:m2.start()] + SCHEME_BLOCK + content[m2.start():]
+
+    # Fix $scheme://$http_host -> $real_scheme://$redirect_host in all return directives
+    content = re.sub(r'\$scheme://\$http_host', r'$real_scheme://$redirect_host', content)
+
+    # Fix root-relative /desktop/ redirect -> absolute with real scheme
+    content = re.sub(
+        r'return 302 /desktop/vnc\.html\?',
+        r'return 302 $real_scheme://$redirect_host/desktop/vnc.html?',
+        content
+    )
+
+if 'set $redirect_host $http_host;' not in content or 'set $redirect_host $host;' not in content:
+    print("ERROR: $redirect_host injection failed", file=sys.stderr)
     sys.exit(1)
-
-# Fix $scheme://$http_host -> $real_scheme://$host in all return directives
-content = re.sub(r'\$scheme://\$http_host', r'$real_scheme://$host', content)
-
-# Fix root-relative /desktop/ redirect -> absolute with real scheme
-content = re.sub(
-    r'return 302 /desktop/vnc\.html\?',
-    r'return 302 $real_scheme://$host/desktop/vnc.html?',
-    content
-)
 
 with open(conf, 'w') as f:
     f.write(content)
 
-print("applied real-scheme + $host fix")
+print("applied real-scheme + $redirect_host fix")
 PYEOF
+    [ $? -eq 0 ] || fail "nginx real-scheme injection failed — $NGINX_CONF left unchanged"
 
     nginx -t 2>/dev/null || {
         cp "$NGINX_CONF.bak.realscheme" "$NGINX_CONF"
@@ -432,6 +453,45 @@ PYEOF
     }
     nginx -s reload 2>/dev/null || warn "nginx reload failed (not running yet?)"
     ok "nginx real-scheme fix applied"
+fi
+
+# ── 7c: @cli_login: real scheme + $redirect_host (idempotent — runs on old installs too) ──
+# The /cli/ login redirect written by the base setup uses $scheme://$http_host.
+# Behind cloudflared $scheme is always "http", so it sent the browser to
+# http://<tunnel>/... and only reached https through Cloudflare's own 301
+# (an extra round trip in clear text). Same variables as @desktop_login.
+if ! grep -q '\$scheme://\$http_host' "$NGINX_CONF"; then
+    skip "nginx @cli_login already uses \$real_scheme://\$redirect_host"
+else
+    cp "$NGINX_CONF" "$NGINX_CONF.bak.clilogin"
+
+    python3 - "$NGINX_CONF" << 'PYEOF'
+import re, sys
+
+conf = sys.argv[1]
+
+with open(conf) as f:
+    content = f.read()
+
+if 'set $redirect_host' not in content:
+    print("ERROR: $redirect_host is not defined in " + conf, file=sys.stderr)
+    sys.exit(1)
+
+content, n = re.subn(r'\$scheme://\$http_host', r'$real_scheme://$redirect_host', content)
+
+with open(conf, 'w') as f:
+    f.write(content)
+
+print("rewrote %d redirect(s) to $real_scheme://$redirect_host" % n)
+PYEOF
+    [ $? -eq 0 ] || fail "nginx @cli_login fix failed — $NGINX_CONF left unchanged"
+
+    nginx -t 2>/dev/null || {
+        cp "$NGINX_CONF.bak.clilogin" "$NGINX_CONF"
+        fail "nginx config test failed after @cli_login fix — backup restored ($NGINX_CONF.bak.clilogin)"
+    }
+    nginx -s reload 2>/dev/null || warn "nginx reload failed (not running yet?)"
+    ok "nginx @cli_login fix applied"
 fi
 
 # ─────────────────────────────────────────────────────────────
@@ -531,16 +591,24 @@ cat > "$HOME/www/desktop/index.php" << 'PHPEOF'
 <?php
 // NodePulse Desktop — redirect to noVNC.
 // Uses an absolute Location header (PHP only rewrites relative URLs to http://host:8080/...).
-// X-Forwarded-Proto from Cloudflare Tunnel gives the real scheme (https).
-// HTTP_HOST is the public hostname without port; strtok strips it if present.
-$proto = $_SERVER['HTTP_X_FORWARDED_PROTO'] ?? 'https';
-$host  = $_SERVER['HTTP_HOST'] ?? $_SERVER['SERVER_NAME'] ?? 'localhost';
-$host  = strtok($host, ':'); // strip :8080 (nginx backend port)
-$qs    = 'path=desktop/websockify&autoconnect=1&resize=scale&reconnect=1';
+// The scheme follows the transport that delivered the request:
+//   cloudflared -> always adds X-Forwarded-Proto: https; strip any backend port
+//   Tor onion   -> no X-Forwarded-Proto (tor forwards the raw HTTP request) -> http
+//   direct      -> no X-Forwarded-Proto -> http, KEEP the port (localhost:8080)
+// Never default to https: onion services are plain http and would break.
+$fwd  = $_SERVER['HTTP_X_FORWARDED_PROTO'] ?? null;
+$host = $_SERVER['HTTP_HOST'] ?? $_SERVER['SERVER_NAME'] ?? 'localhost';
+if ($fwd === 'https' || $fwd === 'http') {
+    $proto = $fwd;
+    $host  = strtok($host, ':'); // strip :8080 (nginx backend port)
+} else {
+    $proto = 'http';
+}
+$qs = 'path=desktop/websockify&autoconnect=1&resize=scale&reconnect=1';
 header("Location: {$proto}://{$host}/desktop/vnc.html?{$qs}", true, 302);
 exit;
 PHPEOF
-ok "index.php written (absolute PHP redirect, preserves https and strips :8080)"
+ok "index.php written (scheme follows transport: https via cloudflared, http via onion/direct)"
 
 # ─────────────────────────────────────────────────────────────
 # Final verification

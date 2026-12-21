@@ -211,10 +211,14 @@ with open(conf) as f:
 
 EXACT_BLOCK = '''\
         # Cloudflare Tunnel speaks plain HTTP to nginx; read real scheme from X-Forwarded-Proto.
-        # $host never includes the port; $http_host may include :8080 on direct backend access.
+        # Tunnel requests always carry X-Forwarded-Proto (added by cloudflared) -> $host
+        # (public hostname, never has a port). Direct access (localhost:8080) and onion
+        # don't -> $http_host, so redirects keep the :8080 port.
         set $real_scheme $scheme;
+        set $redirect_host $http_host;
         if ($http_x_forwarded_proto = "https") {
             set $real_scheme "https";
+            set $redirect_host $host;
         }
 
         # NodePulse Desktop — native macOS desktop via Screen Sharing + noVNC
@@ -248,7 +252,7 @@ EXACT_BLOCK = '''\
         }
 
         location @desktop_login {
-            return 302 $real_scheme://$host/cli-login.php?return=$request_uri;
+            return 302 $real_scheme://$redirect_host/cli-login.php?return=$request_uri;
         }
 
 '''.replace('@FASTCGI_PARAMS@', fastcgi_params)
@@ -265,10 +269,11 @@ if not inserted:
 
 content = ''.join(lines)
 
-# Fix $scheme://$http_host -> $real_scheme://$host in all return directives
-# (the @cli_login redirect written by osx-setup.sh): behind the Cloudflare
-# tunnel $scheme is "http" and $http_host may carry :8080.
-content = re.sub(r'\$scheme://\$http_host', r'$real_scheme://$host', content)
+# Fix $scheme://$http_host -> $real_scheme://$redirect_host in all return
+# directives (the @cli_login redirect written by osx-setup.sh): behind the
+# Cloudflare tunnel $scheme is "http"; $redirect_host keeps :8080 only on
+# direct access.
+content = re.sub(r'\$scheme://\$http_host', r'$real_scheme://$redirect_host', content)
 
 with open(conf, 'w') as f:
     f.write(content)
@@ -283,6 +288,90 @@ PYEOF
     }
     nginx -c "$NGINX_CONF" -s reload > /dev/null 2>&1 || true   # not running yet is fine
     ok "nginx desktop location blocks added"
+fi
+
+# ── $redirect_host upgrade (idempotent — runs on old installs too) ──────────
+# Older installs redirect to $real_scheme://$host, which drops the :8080 port
+# on direct access (localhost / LAN) -> upgraded here to $redirect_host.
+if grep -q 'redirect_host' "$NGINX_CONF" || ! grep -q 'real_scheme' "$NGINX_CONF"; then
+    skip "nginx \$redirect_host fix already applied"
+else
+    cp "$NGINX_CONF" "$NGINX_CONF.bak.redirecthost"
+
+    python3 << 'PYEOF'
+import os, re, sys
+
+conf = os.path.expanduser('~/nodepulse-bin/nginx.conf')
+
+with open(conf) as f:
+    content = f.read()
+
+# Add $redirect_host next to each $real_scheme set
+content = re.sub(r'^([ \t]*)set \$real_scheme \$scheme;\n',
+                 r'\g<0>\1set $redirect_host $http_host;\n',
+                 content, count=1, flags=re.MULTILINE)
+content = re.sub(r'^([ \t]*)set \$real_scheme "https";\n',
+                 r'\g<0>\1set $redirect_host $host;\n',
+                 content, count=1, flags=re.MULTILINE)
+# $real_scheme://$host -> $real_scheme://$redirect_host in all return directives
+content = re.sub(r'\$real_scheme://\$host\b', r'$real_scheme://$redirect_host', content)
+
+if 'set $redirect_host $http_host;' not in content or 'set $redirect_host $host;' not in content:
+    print("ERROR: $redirect_host injection failed", file=sys.stderr)
+    sys.exit(1)
+
+with open(conf, 'w') as f:
+    f.write(content)
+
+print("applied $redirect_host fix")
+PYEOF
+    [ $? -eq 0 ] || fail "nginx \$redirect_host injection failed — $NGINX_CONF left unchanged"
+
+    nginx -t -c "$NGINX_CONF" > /dev/null 2>&1 || {
+        cp "$NGINX_CONF.bak.redirecthost" "$NGINX_CONF"
+        fail "nginx config test failed — backup restored ($NGINX_CONF.bak.redirecthost)"
+    }
+    nginx -c "$NGINX_CONF" -s reload > /dev/null 2>&1 || true   # not running yet is fine
+    ok "nginx \$redirect_host fix applied"
+fi
+
+# ── @cli_login: real scheme + $redirect_host (idempotent — runs on old installs too) ──
+# The /cli/ login redirect written by the base setup uses $scheme://$http_host.
+# Behind cloudflared $scheme is always "http", so it sent the browser to
+# http://<tunnel>/... and only reached https through Cloudflare's own 301
+# (an extra round trip in clear text). Same variables as @desktop_login.
+if ! grep -q '\$scheme://\$http_host' "$NGINX_CONF"; then
+    skip "nginx @cli_login already uses \$real_scheme://\$redirect_host"
+else
+    cp "$NGINX_CONF" "$NGINX_CONF.bak.clilogin"
+
+    python3 - "$NGINX_CONF" << 'PYEOF'
+import re, sys
+
+conf = sys.argv[1]
+
+with open(conf) as f:
+    content = f.read()
+
+if 'set $redirect_host' not in content:
+    print("ERROR: $redirect_host is not defined in " + conf, file=sys.stderr)
+    sys.exit(1)
+
+content, n = re.subn(r'\$scheme://\$http_host', r'$real_scheme://$redirect_host', content)
+
+with open(conf, 'w') as f:
+    f.write(content)
+
+print("rewrote %d redirect(s) to $real_scheme://$redirect_host" % n)
+PYEOF
+    [ $? -eq 0 ] || fail "nginx @cli_login fix failed — $NGINX_CONF left unchanged"
+
+    nginx -t -c "$NGINX_CONF" > /dev/null 2>&1 || {
+        cp "$NGINX_CONF.bak.clilogin" "$NGINX_CONF"
+        fail "nginx config test failed after @cli_login fix — backup restored ($NGINX_CONF.bak.clilogin)"
+    }
+    nginx -c "$NGINX_CONF" -s reload > /dev/null 2>&1 || true   # not running yet is fine
+    ok "nginx @cli_login fix applied"
 fi
 
 # ─────────────────────────────────────────────────────────────
@@ -379,16 +468,24 @@ cat > "$HOME/www/desktop/index.php" << 'PHPEOF'
 <?php
 // NodePulse Desktop — redirect to noVNC.
 // Uses an absolute Location header (PHP only rewrites relative URLs to http://host:8080/...).
-// X-Forwarded-Proto from Cloudflare Tunnel gives the real scheme (https).
-// HTTP_HOST is the public hostname without port; strtok strips it if present.
-$proto = $_SERVER['HTTP_X_FORWARDED_PROTO'] ?? 'https';
-$host  = $_SERVER['HTTP_HOST'] ?? $_SERVER['SERVER_NAME'] ?? 'localhost';
-$host  = strtok($host, ':'); // strip :8080 (nginx backend port)
-$qs    = 'path=desktop/websockify&autoconnect=1&resize=scale&reconnect=1';
+// The scheme follows the transport that delivered the request:
+//   cloudflared -> always adds X-Forwarded-Proto: https; strip any backend port
+//   Tor onion   -> no X-Forwarded-Proto (tor forwards the raw HTTP request) -> http
+//   direct      -> no X-Forwarded-Proto -> http, KEEP the port (localhost:8080)
+// Never default to https: onion services are plain http and would break.
+$fwd  = $_SERVER['HTTP_X_FORWARDED_PROTO'] ?? null;
+$host = $_SERVER['HTTP_HOST'] ?? $_SERVER['SERVER_NAME'] ?? 'localhost';
+if ($fwd === 'https' || $fwd === 'http') {
+    $proto = $fwd;
+    $host  = strtok($host, ':'); // strip :8080 (nginx backend port)
+} else {
+    $proto = 'http';
+}
+$qs = 'path=desktop/websockify&autoconnect=1&resize=scale&reconnect=1';
 header("Location: {$proto}://{$host}/desktop/vnc.html?{$qs}", true, 302);
 exit;
 PHPEOF
-ok "index.php written (absolute PHP redirect, preserves https and strips :8080)"
+ok "index.php written (scheme follows transport: https via cloudflared, http via onion/direct)"
 
 # ─────────────────────────────────────────────────────────────
 # STEP 8 — Final verification
