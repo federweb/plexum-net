@@ -55,7 +55,7 @@ $modalContent = str_replace("fetch('../../create_room.php'", "fetch('create_room
 
         Password protected rooms use end to end encryption. The password never reaches the server, and only participants who know it can send and read the messages.</p>
         <p>To enhance security when sharing sensitive URLs, you can use our secure sharing tool. <br>This tool generates a protected link with a view counter, allowing you to define the maximum number of times the content can be accessed.</p>
-        <p><a href="../secureshare" target="_blank" rel="noopener noreferrer">🔒 Secure URL Sharing Tool</a></p><br><br>
+        <p><a href="../securenotes/" target="_blank" rel="noopener noreferrer">🔒 Secure Notes</a></p><br><br>
     </section>
 
 
