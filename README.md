@@ -192,7 +192,7 @@ All supported platforms (Termux/Android, WSL2/Windows, macOS and Raspberry Pi OS
    ```
    Deleting `~/.nodepulse/` destroys the node identity: the node rejoins the network as a brand new `node_id`. Back that folder up if you want to keep it.
 
-Full details, including a WSL2/Raspberry Pi comparison and extended troubleshooting, are in [`install_raspberry/README.md`](install_raspberry/README.md).
+Full details, including a WSL2/Raspberry Pi comparison and extended troubleshooting, are in [`core_dist/install_raspberry/README.md`](core_dist/install_raspberry/README.md).
 
 ### Scheduled restart (`run-looped`)
 

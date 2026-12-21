@@ -36,7 +36,7 @@ Run them in order:
 | 2 | `02-configure_desktop_osx.sh` | The WSL2 equivalent installs the minimal desktop (thunar/xfdesktop) because the VM has no GUI. On macOS the desktop already exists, so this step prepares it for unattended remote use: disables sleep and the screensaver (`pmset`, `defaults`), applies remote-friendly Finder and Dock defaults. |
 | 3 | `03-customize_desktop_osx.sh` | Apps + personalization: Chrome, VSCode, iTerm2, FileZilla, Keka, LibreOffice and fonts via brew casks; Chrome as default browser; Dock layout via `dockutil`; app shortcuts on `~/Desktop`. |
 
-Prerequisite: the base NodePulse setup (`install_osx/osx-setup.sh`) must be
+Prerequisite: the base NodePulse setup (`core_dist/install_osx/osx-setup.sh`) must be
 completed first — the scripts check for it and abort otherwise.
 
 ## Linux → macOS app mapping

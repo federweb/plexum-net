@@ -450,10 +450,10 @@ ok "Scripts installed: start-server, stop-server, server-status, run-looped, nod
 # 10. PULSETERMINAL (cli/)
 info "Installing PulseTerminal (CLI over WS)..."
 if [ ! -f "$WWW_DIR/cli/server.py" ] || [ ! -f "$WWW_DIR/cli/terminal.html" ]; then
-    if [ -f "$SCRIPT_DIR/../cli/server.py" ]; then
+    if [ -f "$SCRIPT_DIR/../../cli/server.py" ]; then
         mkdir -p "$WWW_DIR/cli"
-        cp "$SCRIPT_DIR/../cli/"*.py "$WWW_DIR/cli/" 2>/dev/null
-        cp "$SCRIPT_DIR/../cli/"*.html "$WWW_DIR/cli/" 2>/dev/null
+        cp "$SCRIPT_DIR/../../cli/"*.py "$WWW_DIR/cli/" 2>/dev/null
+        cp "$SCRIPT_DIR/../../cli/"*.html "$WWW_DIR/cli/" 2>/dev/null
         ok "Copied cli/ from repo"
     else
         fail "PulseTerminal files not found in ~/www/cli/ — check apps.zip"
@@ -462,7 +462,7 @@ fi
 
 for f in cli-auth.php cli-login.php; do
     if [ ! -f "$WWW_DIR/$f" ]; then
-        [ -f "$SCRIPT_DIR/../$f" ] && cp "$SCRIPT_DIR/../$f" "$WWW_DIR/$f" || fail "Missing $f"
+        [ -f "$SCRIPT_DIR/../../$f" ] && cp "$SCRIPT_DIR/../../$f" "$WWW_DIR/$f" || fail "Missing $f"
     fi
 done
 ok "PulseTerminal ready (~/www/cli/, gated via auth_gate, nginx -> /cli/)"
