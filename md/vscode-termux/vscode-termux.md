@@ -205,18 +205,27 @@ Still inside `~/code-server-app/node_modules/code-server/lib/vscode`:
 
 ```sh
 cd ~/code-server-app/node_modules/code-server/lib/vscode
-for m in @vscode/spdlog @vscode/sqlite3 @vscode/native-watchdog @vscode/deviceid node-pty kerberos; do
+export PATH="$PREFIX/lib/node_modules/npm/bin/node-gyp-bin:$PATH"
+for m in @vscode/spdlog @vscode/sqlite3 @vscode/native-watchdog node-pty kerberos; do
   echo "=== building $m ==="
-  FORCE_NODE_VERSION=$FORCE_NODE_VERSION NODE_PATH=$NODE_PATH npm_config_jobs=1 npm rebuild "$m" || echo "!! $m failed"
+  ( cd "node_modules/$m" && node-gyp rebuild -j 1 ) || echo "!! $m failed"
 done
+node -e "require('node-pty')" && echo "node-pty OK"
 ```
 
-All six compile successfully on this system. Notes:
+> **Do NOT use `npm rebuild` here.** npm ≥ 12 blocks install scripts of packages
+> not listed in `allowScripts` (node-pty, @vscode/deviceid, koffi, …) and still
+> prints `rebuilt dependencies successfully` — no `pty.node` is produced and the
+> integrated terminal silently never gets a shell. `npm install-scripts ls` shows
+> what was blocked. Calling `node-gyp rebuild` in each module dir avoids this.
+
+All five compile successfully on this system. Notes:
 - **`@parcel/watcher` is intentionally NOT in the list** — it does not build on
   Android. Its absence only degrades *recursive* file-watching (VS Code falls back);
   it does **not** block startup. Do not waste time trying to force it.
-- **`@vscode/deviceid`** builds but logs `Error: Unsupported platform` at runtime on
-  Android. This is harmless (device-id / telemetry only).
+- **`@vscode/deviceid`** is not built: since 0.1.6 its native build is
+  Windows-only. It logs `Error: Unsupported platform` at runtime on Android —
+  harmless (device-id / telemetry only).
 
 Sanity check the key binaries exist:
 
@@ -526,13 +535,26 @@ When set, the extension spawns `<wrapper> <real-binary-path> <args...>` instead 
 the binary directly. Set it to `grun`:
 
 ```sh
-# ~/.local/share/code-server/User/settings.json
+# ~/.local/share/code-server/Machine/settings.json   <-- the one that matters
+# (also put it in User/settings.json; harmless)
 {
     "claudeCode.claudeProcessWrapper": "/data/data/com.termux/files/usr/bin/grun"
 }
 ```
 
+> **It must be in `Machine/settings.json`.** The setting's scope is `machine`, and
+> code-server's browser workbench counts as a *remote* window: VS Code ignores
+> machine-scoped values in User settings there. With the value only in
+> `User/settings.json` the extension spawns the binary directly and clicking
+> **Login** shows *"Claude Code could not be started from …/native-binary/claude:
+> the file is there, but a program it needs is missing"* (exthost log:
+> `spawn …/claude ENOENT`). Reload the browser tab after restarting code-server.
+
 Restart code-server after editing.
+
+> `glibc-runner` must be installed **before** running `vscode-termux.sh`, or the
+> script must be re-run afterwards: the script now (re)checks this setting on every
+> run and installs `glibc-repo` + `glibc-runner` itself if `grun` is missing.
 
 ### 14.4 Fix: integrated terminal doesn't accept input / never starts a shell
 
@@ -608,6 +630,10 @@ done
 | `spawn node-gyp ENOENT` during step 8 rebuilds | no `node-gyp` binary on PATH (nested packages' devDependencies aren't installed) | add npm's bundled one: `export PATH="$PREFIX/lib/node_modules/npm/bin/node-gyp-bin:$PATH"` before the rebuild loop |
 | `/usr/bin/env: bad interpreter: No such file or directory` running any `node_modules/.bin/*` script (incl. starting code-server itself) | shell has no `LD_PRELOAD` for the `termux-exec` shim that rewrites `#!/usr/bin/env` shebangs (happens in non-login shells, e.g. this one) | invoke the target via `node` directly instead of executing the shebang script, e.g. `node ~/code-server-app/node_modules/.bin/code-server` instead of `~/code-server-app/node_modules/.bin/code-server` |
 | Claude extension: "native binary ... failed to launch" / mentions a musl loader | binary is glibc-linked; Termux's libc is bionic (neither glibc nor musl — the extension's own message is misleading here) | Step 14.3 — use the Termux `glibc`+`grun` runtime, set `claudeCode.claudeProcessWrapper` to `grun`'s path |
+| `npm rebuild` says `rebuilt dependencies successfully` but `node_modules/node-pty/build/` doesn't exist; `npm warn rebuild N packages had install scripts blocked because they are not covered by allowScripts` | npm ≥ 12 `allowScripts` policy blocks native builds | Step 8 — run `node-gyp rebuild -j 1` inside each module dir instead of `npm rebuild` |
+| Claude extension installed but `settings.json` has no `claudeProcessWrapper` | `grun` was not installed when the script first ran; older script only wrote it on fresh extension install | install `glibc-runner`, re-run the script (now checked every run) or add the setting manually (14.3) |
+| Clicking **Login** in Claude Code: *"could not be started … a program it needs is missing"*; exthost log `spawn …/native-binary/claude ENOENT`, though `claudeProcessWrapper` is in `User/settings.json` | machine-scoped setting ignored in User settings by code-server (remote window) | put it in `~/.local/share/code-server/Machine/settings.json`, restart code-server, reload tab (14.3) |
+| Local `curl http://127.0.0.1:8090/` returns `405` with empty body | an `http_proxy`/`HTTPS_PROXY` env var routes localhost through a proxy | `curl --noproxy '*' …` (the script does this) |
 | Integrated terminal panel opens but typing does nothing; log shows `Pty Host ... Error: Platform not supported` / `No ptyHost response to createProcess` | Termux's Node reports `process.platform === "android"`; VS Code's bundled `switch(process.platform)` blocks only handle `darwin`/`linux` and throw for anything else | Step 14.4 — patch `server-main.js`, `ptyHostMain.js`, `agentHostMain.js` to add an `android` case falling through to `linux` |
 
 ---
@@ -636,3 +662,16 @@ Starting state had **no prior code-server install** (fresh `~/code-server-app`, 
   `start-vscode` / `stop-vscode` / `restart-vscode` / `vscode-status`, matching this
   instance's existing script naming convention; full start/stop/restart cycle
   re-tested after the move.
+
+**2026-12-22** — failed install diagnosed and fixed on `node v26.15.1`, `npm 12.2.3`.
+Server came up (HTTP 200, nginx 302) but two things were silently broken:
+`node-pty` was never compiled (npm 12 `allowScripts` blocked `npm rebuild`, so
+no integrated terminal) and the `grun` wrapper setting was missing (glibc-runner
+installed after the script ran). Fixed on the instance (node-gyp build of
+node-pty, verified by spawning a shell through it; `settings.json` written;
+code-server restarted) and in `vscode-termux.sh` (step 8 uses `node-gyp`
+directly and dies if node-pty doesn't load; step 14.3 runs every time and
+auto-installs glibc-runner; local curls use `--noproxy`).
+Follow-up the same day: Login still failed (`spawn … ENOENT`) because the wrapper
+was only in `User/settings.json`; `claudeProcessWrapper` is machine-scoped and
+code-server only reads it from `Machine/settings.json`. Script now writes both.

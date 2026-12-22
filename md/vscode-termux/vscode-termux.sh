@@ -137,19 +137,46 @@ fi
 
 #------------------------------------------------------------------------------
 # 8. native modules, one at a time
+#
+# Built with `node-gyp rebuild` directly in each module dir, NOT `npm rebuild`:
+# npm >= 12 blocks install scripts of packages not listed in `allowScripts`
+# (node-pty among them) and still prints "rebuilt dependencies successfully",
+# so `npm rebuild` silently produced no pty.node -> the integrated terminal
+# never worked. Calling node-gyp ourselves is independent of npm's policy.
+#
+# @vscode/deviceid is not in the list: since 0.1.6 its native build is
+# Windows-only (scripts/install.mjs); on Termux it logs a harmless
+# "Unsupported platform". @parcel/watcher does not build on Android (skip).
 #------------------------------------------------------------------------------
 log "step 8: native module rebuilds (one at a time)..."
+NATIVE_FAILED=""
 if [ -d "$VSCODE_DIR" ]; then
-  cd "$VSCODE_DIR"
-  for m in @vscode/spdlog @vscode/sqlite3 @vscode/native-watchdog @vscode/deviceid node-pty kerberos; do
-    marker="node_modules/$m/build/Release"
-    if [ -d "$marker" ] && find "$marker" -maxdepth 1 -name '*.node' | grep -q .; then
+  for m in @vscode/spdlog @vscode/sqlite3 @vscode/native-watchdog node-pty kerberos; do
+    MOD_DIR="$VSCODE_DIR/node_modules/$m"
+    if [ ! -f "$MOD_DIR/binding.gyp" ]; then
+      log "  $m: not present / no binding.gyp, skipping"
+      continue
+    fi
+    if ls "$MOD_DIR"/build/Release/*.node >/dev/null 2>&1; then
       log "  $m: already built, skipping"
       continue
     fi
     log "  building $m..."
-    npm_config_jobs=1 npm rebuild "$m" || log "  !! $m failed (see troubleshooting table in vscode-termux.md)"
+    ( cd "$MOD_DIR" && node-gyp rebuild -j 1 ) >"$APP_DIR/build-$(basename "$m").log" 2>&1
+    if ls "$MOD_DIR"/build/Release/*.node >/dev/null 2>&1; then
+      log "  $m: OK"
+    else
+      log "  !! $m failed — see $APP_DIR/build-$(basename "$m").log"
+      NATIVE_FAILED="$NATIVE_FAILED $m"
+    fi
   done
+  # node-pty's postinstall only cleans build/Release (and copies conpty on Windows)
+  [ -f "$VSCODE_DIR/node_modules/node-pty/scripts/post-install.js" ] && \
+    ( cd "$VSCODE_DIR/node_modules/node-pty" && node scripts/post-install.js >/dev/null 2>&1 )
+  # node-pty is mandatory: without it the integrated terminal never gets a shell
+  ( cd "$VSCODE_DIR" && node -e "require('node-pty')" ) 2>/dev/null \
+    || die "node-pty does not load — integrated terminal would not work (failed:$NATIVE_FAILED)"
+  [ -z "$NATIVE_FAILED" ] || log "WARNING: native modules failed:$NATIVE_FAILED (see troubleshooting table in vscode-termux.md)"
 fi
 
 #------------------------------------------------------------------------------
@@ -308,7 +335,7 @@ else
     echo "Process:     STOPPED"
 fi
 
-HTTP_CODE=$(curl -sL -o /dev/null -w "%{http_code}" http://127.0.0.1:8090/ 2>/dev/null)
+HTTP_CODE=$(curl --noproxy "*" -sL -o /dev/null -w "%{http_code}" http://127.0.0.1:8090/ 2>/dev/null)
 echo "HTTP test:   $HTTP_CODE (127.0.0.1:8090, backend direct)"
 echo ""
 EOF
@@ -396,12 +423,32 @@ else
       rm -f "$TMP_GZ" "$TMP_VSIX"
     fi
 
-    # 14.3: glibc wrapper for the native binary, via grun if available
-    if command -v grun >/dev/null 2>&1; then
-      SETTINGS="$HOME/.local/share/code-server/User/settings.json"
-      mkdir -p "$(dirname "$SETTINGS")"
-      GRUN_PATH="$(command -v grun)"
-      python3 - "$SETTINGS" "$GRUN_PATH" <<'PYEOF'
+    NEED_RESTART=1
+  fi
+
+  # 14.3: glibc wrapper for the extension's native binary. Checked on EVERY run
+  # (not only when the extension is freshly installed): previously this lived
+  # inside the install branch, so if grun was missing at first install the
+  # setting was never written, and re-runs skipped it as "already installed".
+  if ! command -v grun >/dev/null 2>&1; then
+    log "  'grun' not found — installing the Termux glibc runtime..."
+    { pkg install -y glibc-repo && pkg install -y glibc-runner; } >/dev/null 2>&1 \
+      || log "  WARNING: could not install glibc-runner automatically — run: pkg install glibc-repo && pkg install glibc-runner (step 14.3)"
+  fi
+  #
+  # The setting has scope "machine". code-server's workbench is a *remote*
+  # connection, and VS Code ignores machine-scoped values found in User
+  # settings for remote windows: it must be in Machine/settings.json, or the
+  # extension spawns the glibc binary directly -> "Claude Code could not be
+  # started ... a program it needs is missing" (spawn ENOENT) on Login.
+  # Written to both files (User for local-window semantics, Machine is the one
+  # actually read by code-server).
+  if command -v grun >/dev/null 2>&1; then
+    GRUN_PATH="$(command -v grun)"
+    for SETTINGS in "$HOME/.local/share/code-server/Machine/settings.json" \
+                    "$HOME/.local/share/code-server/User/settings.json"; do
+    mkdir -p "$(dirname "$SETTINGS")"
+    CHANGED=$(python3 - "$SETTINGS" "$GRUN_PATH" <<'PYEOF'
 import json, sys, os
 path, grun = sys.argv[1], sys.argv[2]
 data = {}
@@ -410,16 +457,26 @@ if os.path.exists(path):
         with open(path, encoding='utf-8') as f:
             data = json.load(f)
     except Exception:
-        data = {}
+        print("ERROR: settings.json is not valid JSON, not touching it:", path, file=sys.stderr)
+        sys.exit(1)
+if data.get('claudeCode.claudeProcessWrapper') == grun:
+    print("unchanged")
+    sys.exit(0)
 data['claudeCode.claudeProcessWrapper'] = grun
 with open(path, 'w', encoding='utf-8') as f:
     json.dump(data, f, indent=4)
-print("settings.json updated:", path)
+print("changed")
 PYEOF
-    else
-      log "  WARNING: 'grun' not found — install the Termux glibc runtime (pkg install glibc glibc-runner) for the native binary to work, see step 14.3"
-    fi
+)
+    case "$CHANGED" in
+      changed)   log "  $SETTINGS: claudeProcessWrapper -> $GRUN_PATH"; NEED_RESTART=1 ;;
+      unchanged) log "  $SETTINGS: claudeProcessWrapper already set" ;;
+      *)         log "  WARNING: could not update $SETTINGS — set claudeCode.claudeProcessWrapper manually (step 14.3)" ;;
+    esac
+    done
+  fi
 
+  if [ "${NEED_RESTART:-0}" -eq 1 ]; then
     log "  restarting code-server to load the extension + settings..."
     ~/bin/restart-vscode || die "code-server failed to restart after extension install"
   fi
@@ -430,8 +487,8 @@ fi
 #------------------------------------------------------------------------------
 log "verifying..."
 sleep 2
-BACKEND=$(curl -sL -o /dev/null -w "%{http_code}" http://127.0.0.1:8090/ 2>/dev/null)
-NGINX_ROUTE=$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:8080/vscode/ 2>/dev/null)
+BACKEND=$(curl --noproxy "*" -sL -o /dev/null -w "%{http_code}" http://127.0.0.1:8090/ 2>/dev/null)
+NGINX_ROUTE=$(curl --noproxy "*" -s -o /dev/null -w "%{http_code}" http://127.0.0.1:8080/vscode/ 2>/dev/null)
 log "backend  http://127.0.0.1:8090/       -> HTTP $BACKEND (expect 200)"
 log "nginx    http://127.0.0.1:8080/vscode/ -> HTTP $NGINX_ROUTE (expect 302, gated by NodePulse login)"
 

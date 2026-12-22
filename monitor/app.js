@@ -10,7 +10,7 @@
   // spill vertically into the box padding, filling the box edge to edge)
   var ICON_BOX       = { w: 30, h: 30, svg: 30 }; // network seed card
   var MODAL_ICON_BOX = { w: 30, h: 30, svg: 30 }; // detail modal header
-  var OFFLINE_AFTER_MS = 15 * 60 * 1000; // network seed with no contact for this long = offline
+  var OFFLINE_AFTER_MS = 35 * 60 * 1000; // network seed with no contact for this long = offline
 
   var state = {
     data:           null,

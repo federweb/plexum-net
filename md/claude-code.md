@@ -1,10 +1,11 @@
 ## 1. Install Claude CLI
 
-Wsl2:
+termux:
 
 ```bash
-pkg install gilbc
+
 pkg install glibc-repo
+pkg install glibc
 curl -fsSL https://raw.githubusercontent.com/wallentx/claude-code-termux/dev/install.sh | bash
 ```
 
