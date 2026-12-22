@@ -11,8 +11,7 @@
  *   1. Select gossip_fanout random peers
  *   2. For each: POST gossip with local data, merge response
  *   3. Send heartbeats to a few peers
- *   4. Rebuild seeds_network.json from directory.json
- *   5. Clean stale peers
+ *   4. Clean stale peers
  */
 
 require_once __DIR__ . '/verify.php';
@@ -26,7 +25,6 @@ function np_maint_files() {
     return array(
         'directory'     => $dir . '/directory.json',
         'peers_online'  => $dir . '/peers_online.json',
-        'seeds_network' => $dir . '/seeds_network.json',
         'seeds_domain'  => $dir . '/seeds_domain.json',
         'seeds_origin'  => $dir . '/seeds_origin.json',
         'node_config'   => $dir . '/node_config.json',
@@ -60,17 +58,63 @@ function np_maybe_maintenance() {
         mkdir($data_dir, 0755, true);
     }
 
-    if (file_exists($last_file)) {
-        $last_ts = (int)trim(file_get_contents($last_file));
-        if (($now - $last_ts) < $interval) {
-            return; // Not yet time
-        }
+    $slot = np_maint_claim_slot($last_file, $interval, $now);
+    if ($slot === false) {
+        return; // Not yet time, or another cycle is claiming/running
     }
 
-    // Write timestamp BEFORE running to prevent concurrent triggers
-    file_put_contents($last_file, (string)$now, LOCK_EX);
-
     np_run_maintenance_cycle();
+    np_maint_release_slot($slot);
+}
+
+/**
+ * Atomically check-and-update the maintenance timestamp file, and keep
+ * it locked for the whole cycle.
+ * The read, the interval check and the write all happen under one
+ * exclusive flock, so concurrent requests cannot all pass the check.
+ * The lock is then held until np_maint_release_slot(): a cycle can last
+ * longer than the interval on a slow host, and without it a new cycle
+ * would start while the previous one is still gossiping.
+ * Non-blocking: if the lock is busy this caller just backs off. A crashed
+ * PHP process releases its flock automatically, so nothing stays stuck.
+ *
+ * @param string $file     Timestamp file path
+ * @param int    $interval Minimum seconds between runs (0 = no interval check)
+ * @param int    $now      Current unix time
+ * @return resource|false  Locked handle if the caller won and must run
+ */
+function np_maint_claim_slot($file, $interval, $now) {
+    $fp = @fopen($file, 'c+');
+    if ($fp === false) {
+        return false;
+    }
+    if (!flock($fp, LOCK_EX | LOCK_NB)) {
+        fclose($fp);
+        return false;
+    }
+
+    $last_ts = (int)trim(stream_get_contents($fp));
+    if ($last_ts > 0 && ($now - $last_ts) < $interval) {
+        flock($fp, LOCK_UN);
+        fclose($fp);
+        return false;
+    }
+
+    ftruncate($fp, 0);
+    rewind($fp);
+    fwrite($fp, (string)$now);
+    fflush($fp);
+    return $fp;
+}
+
+/**
+ * Release the lock taken by np_maint_claim_slot().
+ *
+ * @param resource $fp
+ */
+function np_maint_release_slot($fp) {
+    flock($fp, LOCK_UN);
+    fclose($fp);
 }
 
 // ============================================================
@@ -100,11 +144,19 @@ function np_run_maintenance_cycle() {
     if (!$local_dir) {
         $local_dir = array('updated_at' => np_now(), 'entries' => array());
     }
+    // Drop expired entries before sending them out, and even when every
+    // gossip attempt fails (no merge would run then)
+    $local_dir['entries'] = np_prune_directory($local_dir['entries']);
+    // Re-sign our own entry if it is getting old (tunnel nodes)
+    $local_dir['entries'] = np_self_refresh_entry($local_dir['entries'], $node_id);
 
     $local_peers = np_read_json($files['peers_online']);
     if (!$local_peers) {
         $local_peers = array('updated_at' => np_now(), 'ttl_hours' => $ttl_hours, 'peers' => array());
     }
+    // Pick targets (and send peers) with the signed directory url,
+    // not a stale one left in peers_online
+    $local_peers['peers'] = np_align_peers_with_directory($local_peers['peers'], $local_dir['entries']);
 
     // --- Step 2: Build gossip targets (peers + seeds fallback) ---
     $targets = np_select_gossip_targets($local_peers['peers'], $fanout, $node_id);
@@ -174,10 +226,7 @@ function np_run_maintenance_cycle() {
     // --- Step 5: Send heartbeats ---
     np_send_heartbeats($local_peers['peers'], $node_id, $fanout);
 
-    // --- Step 6: Rebuild seeds_network.json ---
-    np_rebuild_seeds_network($local_dir, $local_peers, $ttl_hours);
-
-    // --- Step 7: Rebuild seeds_domain.json from directory (append/update only) ---
+    // --- Step 6: Rebuild seeds_domain.json from directory (expired domains dropped) ---
     np_rebuild_seeds_domain($local_dir);
 
     np_maint_log('INFO', 'Maintenance cycle complete (gossip=' . $gossip_success . '/' . count($targets) . ')');
@@ -202,6 +251,9 @@ function np_select_gossip_targets($peers, $fanout, $self_id) {
             continue;
         }
         if (isset($peer['node_id']) && $peer['node_id'] === $self_id) {
+            continue;
+        }
+        if (!np_url_reachable($peer['url'])) {
             continue;
         }
         $candidates[] = $peer;
@@ -249,12 +301,157 @@ function np_do_gossip($target, $node_id, $local_dir, $local_peers) {
 }
 
 // ============================================================
+// IDENTITY HELPERS
+// ============================================================
+
+/**
+ * Home directory of the user running PHP ('' if unknown, e.g. some
+ * php-cgi setups).
+ *
+ * @return string
+ */
+function np_maint_home() {
+    $home = getenv('HOME');
+    if (empty($home) && isset($_SERVER['HOME'])) {
+        $home = $_SERVER['HOME'];
+    }
+    return empty($home) ? '' : rtrim($home, '/');
+}
+
+/**
+ * Locate this node's private key: domain seeds keep it in
+ * nodepulse/identity/ (same key selfannounce.php signs with), tunnel
+ * nodes in ~/.nodepulse/. Logs a warning and returns '' if none.
+ *
+ * @return string Path to private.pem, or ''
+ */
+function np_maint_privkey_path() {
+    $key_candidates = array(__DIR__ . '/identity/private.pem');
+    $home = np_maint_home();
+    if ($home !== '') {
+        $key_candidates[] = $home . '/.nodepulse/private.pem';
+    }
+    foreach ($key_candidates as $candidate) {
+        if (file_exists($candidate)) {
+            return $candidate;
+        }
+    }
+    np_maint_log('WARN', 'No private key found (looked in: ' . implode(', ', $key_candidates) . ')');
+    return '';
+}
+
+// ============================================================
+// SELF REFRESH
+// ============================================================
+
+// Re-sign our own directory entry when its signed_at is older than this.
+// Well inside the shortest entry lifetime (NP_TTL_TUNNEL_SEC, 48h).
+define('NP_SELF_REFRESH_SEC', 6 * 3600);
+
+/**
+ * Keep this node's own directory entry from expiring while it is alive.
+ * cloudflared nodes announce once per tunnel, so without a refresh a
+ * tunnel up for more than 48h would be pruned network-wide. The fresh
+ * entry is merged into the local directory and spreads via gossip; no
+ * announce call, so no announce rate limit is spent.
+ *
+ * Only refreshes, never publishes for the first time:
+ * - CLI only: the maintenance daemon runs only when gossip is on, while
+ *   the lazy cron (php-cgi) also runs on --no-gossip nodes;
+ * - the URL comes from ~/tmp/.np_url, written by nodepulse.sh while the
+ *   transport is up and removed on shutdown;
+ * - an entry with that same URL must already be in the directory, i.e.
+ *   nodepulse.sh announced it.
+ * Domain seeds have no .np_url: selfannounce.php refreshes them.
+ *
+ * @param array  $entries Local directory entries (already pruned)
+ * @param string $node_id Our node_id
+ * @return array          Entries, with our entry re-signed if needed
+ */
+function np_self_refresh_entry($entries, $node_id) {
+    if (php_sapi_name() !== 'cli') {
+        return $entries;
+    }
+    $home = np_maint_home();
+    if ($home === '') {
+        return $entries;
+    }
+    $url_file = $home . '/tmp/.np_url';
+    if (!is_file($url_file)) {
+        return $entries;
+    }
+    $base = trim((string)@file_get_contents($url_file));
+    if (!np_valid_url($base)) {
+        return $entries;
+    }
+    $own_url = rtrim($base, '/') . '/nodepulse';
+
+    $now = time();
+    $announced = false;
+    foreach ($entries as $e) {
+        if ($e['node_id'] === $node_id && isset($e['url']) && $e['url'] === $own_url) {
+            $ts = strtotime($e['signed_at']);
+            if ($ts !== false && ($now - $ts) < NP_SELF_REFRESH_SEC) {
+                return $entries; // still recent
+            }
+            $announced = true;
+        }
+    }
+    if (!$announced) {
+        return $entries; // not announced (yet) with this URL
+    }
+
+    $privkey_path = np_maint_privkey_path();
+    if ($privkey_path === '') {
+        return $entries;
+    }
+    $pubkey_path = dirname($privkey_path) . '/public.pem';
+    if (!file_exists($pubkey_path)) {
+        np_maint_log('WARN', 'Self refresh: no public key at ' . $pubkey_path);
+        return $entries;
+    }
+    $pubkey_pem = file_get_contents($pubkey_path);
+    if (!np_verify_node_id($node_id, $pubkey_pem)) {
+        np_maint_log('WARN', 'Self refresh: ' . $pubkey_path . ' does not match node_id ' . $node_id);
+        return $entries;
+    }
+    $privkey = openssl_pkey_get_private(file_get_contents($privkey_path));
+    if ($privkey === false) {
+        np_maint_log('WARN', 'Self refresh: cannot load private key');
+        return $entries;
+    }
+
+    $signed_at = np_now();
+    $sig_raw = '';
+    $ok = openssl_sign(np_build_payload($node_id, $own_url, $signed_at), $sig_raw, $privkey, OPENSSL_ALGO_SHA256);
+    if (PHP_VERSION_ID < 80000) {
+        openssl_free_key($privkey);
+    }
+    if (!$ok) {
+        np_maint_log('WARN', 'Self refresh: failed to sign entry');
+        return $entries;
+    }
+
+    $entry = array(
+        'node_id'    => $node_id,
+        'public_key' => $pubkey_pem,
+        'url'        => $own_url,
+        'type'       => 'tunnel',
+        'signature'  => base64_encode($sig_raw),
+        'signed_at'  => $signed_at,
+        'last_seen'  => $signed_at,
+    );
+    np_maint_log('INFO', 'Self refresh: own directory entry re-signed (' . $own_url . ')');
+    return np_merge_directory($entries, array($entry));
+}
+
+// ============================================================
 // HEARTBEAT CLIENT
 // ============================================================
 
 /**
  * Send heartbeats to N random peers.
- * Reads private key from ~/.nodepulse/ for signing.
+ * Reads private key from nodepulse/identity/ (domain seeds) or ~/.nodepulse/ for signing.
  *
  * @param array  $peers    Array of peer entries
  * @param string $node_id  Our node_id
@@ -269,6 +466,9 @@ function np_send_heartbeats($peers, $node_id, $count) {
         if (isset($peer['node_id']) && $peer['node_id'] === $node_id) {
             continue;
         }
+        if (!np_url_reachable($peer['url'])) {
+            continue;
+        }
         $candidates[] = $peer;
     }
 
@@ -279,18 +479,8 @@ function np_send_heartbeats($peers, $node_id, $count) {
     shuffle($candidates);
     $selected = array_slice($candidates, 0, $count);
 
-    // Find private key
-    $home = getenv('HOME');
-    if (empty($home) && isset($_SERVER['HOME'])) {
-        $home = $_SERVER['HOME'];
-    }
-    if (empty($home)) {
-        np_maint_log('WARN', 'Cannot determine HOME for private key');
-        return;
-    }
-    $privkey_path = $home . '/.nodepulse/private.pem';
-    if (!file_exists($privkey_path)) {
-        np_maint_log('WARN', 'No private key found at ' . $privkey_path);
+    $privkey_path = np_maint_privkey_path();
+    if ($privkey_path === '') {
         return;
     }
     $privkey_pem = file_get_contents($privkey_path);
@@ -337,138 +527,21 @@ function np_send_heartbeats($peers, $node_id, $count) {
 }
 
 // ============================================================
-// SEEDS NETWORK BUILDER
-// ============================================================
-
-/**
- * Rebuild seeds_network.json from directory.json entries.
- * Include tunnel nodes that have a recent last_seen (within TTL).
- *
- * @param array $local_dir   Directory data
- * @param array $local_peers Peers data
- * @param int   $ttl_hours   TTL in hours
- */
-function np_rebuild_seeds_network($local_dir, $local_peers, $ttl_hours) {
-    $files = np_maint_files();
-
-    $cutoff = time() - ($ttl_hours * 3600);
-    $seeds = array();
-
-    // Build a lookup of online peers by node_id for last_seen
-    $peer_last_seen = array();
-    if (isset($local_peers['peers'])) {
-        foreach ($local_peers['peers'] as $peer) {
-            if (isset($peer['node_id']) && isset($peer['last_seen'])) {
-                $peer_last_seen[$peer['node_id']] = $peer['last_seen'];
-            }
-        }
-    }
-
-    if (isset($local_dir['entries'])) {
-        foreach ($local_dir['entries'] as $entry) {
-            // Only tunnel nodes become network seeds
-            $type = isset($entry['type']) ? $entry['type'] : 'tunnel';
-            if ($type !== 'tunnel') {
-                continue;
-            }
-            if (!isset($entry['url']) || empty($entry['url'])) {
-                continue;
-            }
-            if (!isset($entry['node_id'])) {
-                continue;
-            }
-
-            // Check freshness: use last_seen from peers if available, else from directory
-            $last_seen = '';
-            if (isset($peer_last_seen[$entry['node_id']])) {
-                $last_seen = $peer_last_seen[$entry['node_id']];
-            } elseif (isset($entry['last_seen'])) {
-                $last_seen = $entry['last_seen'];
-            } elseif (isset($entry['signed_at'])) {
-                $last_seen = $entry['signed_at'];
-            }
-
-            if (empty($last_seen) || strtotime($last_seen) < $cutoff) {
-                continue;
-            }
-
-            $seeds[] = array(
-                'node_id'     => $entry['node_id'],
-                'url'         => $entry['url'],
-                'last_seen'   => $last_seen,
-                'reliability' => 0.5,
-            );
-        }
-    }
-
-    // Sort by last_seen descending
-    usort($seeds, function($a, $b) {
-        return strcmp($b['last_seen'], $a['last_seen']);
-    });
-
-    $data = array(
-        'updated_at' => np_now(),
-        'seeds'      => $seeds,
-    );
-
-    np_write_json($files['seeds_network'], $data);
-    np_maint_log('INFO', 'seeds_network.json rebuilt: ' . count($seeds) . ' tunnel seeds');
-}
-
-// ============================================================
 // SEEDS DOMAIN BUILDER
 // ============================================================
 
 /**
- * Rebuild seeds_domain.json from directory.json entries with type=domain.
- * Append/update only — entries are never removed here.
+ * Rebuild seeds_domain.json from scratch out of directory.json, so
+ * domains that expired from the directory are dropped too.
  *
  * @param array $local_dir  Directory data
  */
 function np_rebuild_seeds_domain($local_dir) {
     $files = np_maint_files();
-
-    $sd = np_read_json($files['seeds_domain']);
-    if (!$sd) {
-        $sd = array('updated_at' => '', 'domains' => array());
-    }
-
-    $sd_changed = false;
-    if (isset($local_dir['entries'])) {
-        foreach ($local_dir['entries'] as $entry) {
-            if (!isset($entry['type']) || $entry['type'] !== 'domain') {
-                continue;
-            }
-            $dfound = false;
-            foreach ($sd['domains'] as $i => $d) {
-                if ($d['node_id'] === $entry['node_id']) {
-                    $sd['domains'][$i]['url']        = $entry['url'];
-                    $sd['domains'][$i]['public_key'] = $entry['public_key'];
-                    $sd['domains'][$i]['last_seen']  = isset($entry['last_seen']) ? $entry['last_seen'] : $entry['signed_at'];
-                    $sd['domains'][$i]['status']     = 'active';
-                    $dfound     = true;
-                    $sd_changed = true;
-                    break;
-                }
-            }
-            if (!$dfound) {
-                $sd['domains'][] = array(
-                    'node_id'       => $entry['node_id'],
-                    'url'           => $entry['url'],
-                    'public_key'    => $entry['public_key'],
-                    'registered_at' => $entry['signed_at'],
-                    'last_seen'     => isset($entry['last_seen']) ? $entry['last_seen'] : $entry['signed_at'],
-                    'status'        => 'active',
-                );
-                $sd_changed = true;
-            }
-        }
-    }
-
-    if ($sd_changed) {
-        $sd['updated_at'] = np_now();
-        np_write_json($files['seeds_domain'], $sd);
-        np_maint_log('INFO', 'seeds_domain.json rebuilt: ' . count($sd['domains']) . ' domain seed(s)');
+    $entries = isset($local_dir['entries']) ? $local_dir['entries'] : array();
+    $count = np_sync_seeds_domain($files['seeds_domain'], $entries);
+    if ($count !== false) {
+        np_maint_log('INFO', 'seeds_domain.json rebuilt: ' . $count . ' domain seed(s)');
     }
 }
 
@@ -485,14 +558,23 @@ function np_rebuild_seeds_domain($local_dir) {
  * @return string|null     Response body, or null on failure
  */
 function np_http_post($url, $body, $timeout) {
+    $proxy = np_outbound_proxy();
+
     if (function_exists('curl_init')) {
         $ch = curl_init($url);
         curl_setopt($ch, CURLOPT_POST, true);
         curl_setopt($ch, CURLOPT_POSTFIELDS, $body);
         curl_setopt($ch, CURLOPT_HTTPHEADER, array('Content-Type: application/json'));
         curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
-        curl_setopt($ch, CURLOPT_TIMEOUT, $timeout);
-        curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 5);
+        if ($proxy !== '') {
+            // Tor circuits (onion services especially) need far more time
+            curl_setopt($ch, CURLOPT_PROXY, $proxy);
+            curl_setopt($ch, CURLOPT_TIMEOUT, max($timeout, 60));
+            curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 30);
+        } else {
+            curl_setopt($ch, CURLOPT_TIMEOUT, $timeout);
+            curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 5);
+        }
         curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
         $result = curl_exec($ch);
         $code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
@@ -501,6 +583,13 @@ function np_http_post($url, $body, $timeout) {
             return null;
         }
         return $result;
+    }
+
+    // The stream fallback cannot speak SOCKS: refuse rather than
+    // leak a direct (non-Tor) connection.
+    if ($proxy !== '') {
+        np_maint_log('WARN', 'Proxy configured but php-curl missing: request skipped');
+        return null;
     }
 
     // Fallback: file_get_contents with stream context
@@ -571,7 +660,14 @@ if (php_sapi_name() === 'cli' && isset($argv[0]) && realpath($argv[0]) === realp
     if (!is_dir($data_dir)) {
         mkdir($data_dir, 0755, true);
     }
-    // Update timestamp to prevent concurrent lazy cron
-    file_put_contents($files['last_maint'], (string)time(), LOCK_EX);
+    // Ignore the interval (CLI runs on demand) but never overlap a cycle
+    // already running from the lazy cron; the claim also updates the
+    // timestamp so the lazy cron does not fire right after.
+    $slot = np_maint_claim_slot($files['last_maint'], 0, time());
+    if ($slot === false) {
+        np_maint_log('INFO', 'Maintenance cycle already running, skipping');
+        exit(0);
+    }
     np_run_maintenance_cycle();
+    np_maint_release_slot($slot);
 }

@@ -140,16 +140,103 @@ function np_write_json($filepath, $data) {
 // MERGE LOGIC
 // ============================================================
 
+// Directory entry lifetime, measured on the SIGNED signed_at (never on the
+// unsigned last_seen, which any relaying node could forge). A live node
+// must re-sign its entry before it expires.
+define('NP_TTL_TUNNEL_SEC', 48 * 3600);      // quick tunnels: URL dies on restart
+define('NP_TTL_ONION_SEC',  10 * 86400);     // .onion: stable address
+define('NP_TTL_DOMAIN_SEC', 60 * 86400);     // domain seeds
+define('NP_MAX_CLOCK_SKEW_SEC', 600);        // tolerated future signed_at
+
+/**
+ * Lifetime in seconds of a directory entry.
+ * 'type' is not covered by the signature, so the URL decides first:
+ * a relaying node cannot stretch a quick tunnel or an onion entry
+ * to 60 days by relabeling it as 'domain'.
+ *
+ * @param array $entry Directory entry
+ * @return int
+ */
+function np_entry_ttl_sec($entry) {
+    $host = '';
+    if (isset($entry['url']) && is_string($entry['url'])) {
+        $h = parse_url($entry['url'], PHP_URL_HOST);
+        if (is_string($h)) {
+            $host = strtolower($h);
+        }
+    }
+    if (substr($host, -6) === '.onion') {
+        return NP_TTL_ONION_SEC;
+    }
+    if (substr($host, -18) === '.trycloudflare.com') {
+        return NP_TTL_TUNNEL_SEC;
+    }
+    if (isset($entry['type']) && $entry['type'] === 'domain') {
+        return NP_TTL_DOMAIN_SEC;
+    }
+    return NP_TTL_TUNNEL_SEC;
+}
+
+/**
+ * Is the entry's signed_at within its lifetime and not in the future?
+ * Rejecting future timestamps matters: an entry signed "2099-01-01"
+ * would otherwise never expire.
+ *
+ * @param array $entry Directory entry
+ * @param int   $now   Current unix time
+ * @return bool
+ */
+function np_entry_is_fresh($entry, $now) {
+    if (!isset($entry['signed_at']) || !np_valid_timestamp($entry['signed_at'])) {
+        return false;
+    }
+    $ts = strtotime($entry['signed_at']);
+    if ($ts === false || $ts > $now + NP_MAX_CLOCK_SKEW_SEC) {
+        return false;
+    }
+    return ($now - $ts) <= np_entry_ttl_sec($entry);
+}
+
+/**
+ * Drop expired (or future-dated) entries from a directory list.
+ *
+ * @param array    $entries Array of directory entries
+ * @param int|null $now     Current unix time (default: time())
+ * @return array            Fresh entries, reindexed
+ */
+function np_prune_directory($entries, $now = null) {
+    if ($now === null) {
+        $now = time();
+    }
+    $fresh = array();
+    foreach ($entries as $entry) {
+        if (is_array($entry) && isset($entry['node_id']) && np_entry_is_fresh($entry, $now)) {
+            $fresh[] = $entry;
+        }
+    }
+    return $fresh;
+}
+
 /**
  * Merge remote directory entries into local ones.
+ * Expired local entries are dropped first; expired remote entries are
+ * rejected, so a node that still holds a dead entry cannot push it back
+ * in. Every node applies the same rule to the same signed field, so
+ * pruning converges without coordination.
  * For each entry: keep the one with the most recent signed_at.
  * New entries are added only if their signature is valid.
  *
- * @param array $local   Array of directory entries
- * @param array $remote  Array of directory entries
- * @return array         Merged entries
+ * @param array    $local   Array of directory entries
+ * @param array    $remote  Array of directory entries
+ * @param int|null $now     Current unix time (default: time())
+ * @return array            Merged entries
  */
-function np_merge_directory($local, $remote) {
+function np_merge_directory($local, $remote, $now = null) {
+    if ($now === null) {
+        $now = time();
+    }
+    $local = np_prune_directory($local, $now);
+
     // Index local by node_id
     $index = array();
     foreach ($local as $i => $entry) {
@@ -157,10 +244,18 @@ function np_merge_directory($local, $remote) {
     }
 
     foreach ($remote as $rentry) {
+        if (!is_array($rentry)) {
+            continue;
+        }
         if (!isset($rentry['node_id']) || !isset($rentry['signature']) || !isset($rentry['signed_at'])) {
             continue;
         }
         if (!isset($rentry['public_key']) || !isset($rentry['url'])) {
+            continue;
+        }
+
+        // Cheap age check before the RSA verification
+        if (!np_entry_is_fresh($rentry, $now)) {
             continue;
         }
 
@@ -187,6 +282,76 @@ function np_merge_directory($local, $remote) {
     }
 
     return $local;
+}
+
+/**
+ * Build seeds_domain data from scratch out of directory entries.
+ * Derived state: a domain that expired from the directory disappears
+ * here too. Only fresh entries in the domain lifetime class are listed,
+ * so a quick tunnel or onion entry relabeled 'domain' (type is not
+ * signed) never becomes a domain seed. registered_at is carried over
+ * from the previous list when the node was already there.
+ *
+ * @param array      $entries  Directory entries
+ * @param array|null $previous Current seeds_domain data (may be null)
+ * @param int|null   $now      Current unix time (default: time())
+ * @return array               array('updated_at' => ..., 'domains' => array(...))
+ */
+function np_build_seeds_domain($entries, $previous, $now = null) {
+    if ($now === null) {
+        $now = time();
+    }
+    $registered = array();
+    if (is_array($previous) && isset($previous['domains']) && is_array($previous['domains'])) {
+        foreach ($previous['domains'] as $d) {
+            if (isset($d['node_id']) && isset($d['registered_at'])) {
+                $registered[$d['node_id']] = $d['registered_at'];
+            }
+        }
+    }
+
+    $domains = array();
+    $seen = array();
+    foreach ($entries as $entry) {
+        if (!is_array($entry) || !isset($entry['type']) || $entry['type'] !== 'domain') {
+            continue;
+        }
+        if (!isset($entry['node_id']) || isset($seen[$entry['node_id']])) {
+            continue;
+        }
+        if (np_entry_ttl_sec($entry) !== NP_TTL_DOMAIN_SEC || !np_entry_is_fresh($entry, $now)) {
+            continue;
+        }
+        $seen[$entry['node_id']] = true;
+        $domains[] = array(
+            'node_id'       => $entry['node_id'],
+            'url'           => $entry['url'],
+            'public_key'    => $entry['public_key'],
+            'registered_at' => isset($registered[$entry['node_id']]) ? $registered[$entry['node_id']] : $entry['signed_at'],
+            'last_seen'     => isset($entry['last_seen']) ? $entry['last_seen'] : $entry['signed_at'],
+            'status'        => 'active',
+        );
+    }
+
+    return array('updated_at' => gmdate('Y-m-d\TH:i:s\Z', $now), 'domains' => $domains);
+}
+
+/**
+ * Rebuild seeds_domain.json from directory entries; writes only when the
+ * domain list actually changed.
+ *
+ * @param string $file    Path to seeds_domain.json
+ * @param array  $entries Directory entries
+ * @return int|false      Number of domain seeds if written, false if unchanged
+ */
+function np_sync_seeds_domain($file, $entries) {
+    $previous = np_read_json($file);
+    $sd = np_build_seeds_domain($entries, $previous);
+    if (is_array($previous) && isset($previous['domains']) && $previous['domains'] === $sd['domains']) {
+        return false;
+    }
+    np_write_json($file, $sd);
+    return count($sd['domains']);
 }
 
 /**
@@ -257,6 +422,8 @@ function np_merge_peers($local, $remote, $ttl_hours, $max_peers) {
 /**
  * Filter peers to only keep those whose node_id exists in the verified directory.
  * Prevents injection of fake node_ids via gossip (attacker would need a valid RSA key).
+ * Kept peers also get their url aligned with the directory
+ * (see np_align_peers_with_directory).
  *
  * @param array $peers        Array of peer entries
  * @param array $dir_entries  Array of verified directory entries
@@ -278,7 +445,66 @@ function np_filter_peers_by_directory($peers, $dir_entries) {
         }
     }
 
-    return $filtered;
+    return np_align_peers_with_directory($filtered, $dir_entries);
+}
+
+/**
+ * Align each peer's url (and type) with its directory entry.
+ * peers_online carries no signature: np_merge_peers takes the url of the
+ * copy with the newest last_seen, and a heartbeat refreshes last_seen
+ * without touching the url. After a transport switch (e.g. cloudflared ->
+ * Tor) a node still holding the old url could get the newest last_seen
+ * from a heartbeat, win the merge network-wide and keep a dead url alive
+ * forever. The directory url is signed, so it is authoritative.
+ * Peers with no directory entry are left untouched.
+ *
+ * @param array $peers        Array of peer entries
+ * @param array $dir_entries  Array of verified directory entries
+ * @return array              Peers with url/type taken from the directory
+ */
+function np_align_peers_with_directory($peers, $dir_entries) {
+    $dir = array();
+    foreach ($dir_entries as $entry) {
+        if (is_array($entry) && isset($entry['node_id']) && isset($entry['url'])) {
+            $dir[$entry['node_id']] = $entry;
+        }
+    }
+
+    foreach ($peers as $i => $peer) {
+        if (!is_array($peer) || !isset($peer['node_id']) || !isset($dir[$peer['node_id']])) {
+            continue;
+        }
+        $entry = $dir[$peer['node_id']];
+        $peers[$i]['url'] = $entry['url'];
+        if (isset($entry['type'])) {
+            $peers[$i]['type'] = $entry['type'];
+        }
+    }
+
+    return $peers;
+}
+
+/**
+ * Align peers_online.json urls with the directory; writes only when
+ * something changed. Never touches last_seen.
+ *
+ * @param string $file        Path to peers_online.json
+ * @param array  $dir_entries Directory entries
+ * @return bool               true if the file was rewritten
+ */
+function np_sync_peers_with_directory($file, $dir_entries) {
+    $data = np_read_json($file);
+    if (!$data || !isset($data['peers']) || !is_array($data['peers'])) {
+        return false;
+    }
+    $aligned = np_align_peers_with_directory($data['peers'], $dir_entries);
+    if ($aligned === $data['peers']) {
+        return false;
+    }
+    $data['peers'] = $aligned;
+    $data['updated_at'] = np_now();
+    np_write_json($file, $data);
+    return true;
 }
 
 // ============================================================
@@ -464,4 +690,41 @@ function np_valid_pubkey($pem) {
         return false;
     }
     return (strpos($pem, '-----BEGIN PUBLIC KEY-----') === 0);
+}
+
+// ============================================================
+// OUTBOUND PROXY (Tor)
+// ============================================================
+
+/**
+ * Outbound proxy for node-to-node HTTP calls, from node_config.json:
+ *   "proxy": "socks5h://127.0.0.1:9050"
+ * socks5h = hostnames (including .onion) are resolved by the proxy.
+ * Empty string = direct connection (default, e.g. cloudflared nodes).
+ *
+ * @return string
+ */
+function np_outbound_proxy() {
+    static $proxy = null;
+    if ($proxy === null) {
+        $cfg = np_read_json(__DIR__ . '/node_config.json');
+        $proxy = ($cfg && isset($cfg['proxy']) && is_string($cfg['proxy'])) ? trim($cfg['proxy']) : '';
+    }
+    return $proxy;
+}
+
+/**
+ * Can this node reach $url? .onion hosts need a Tor proxy; everything
+ * else is assumed reachable. Lets clearnet nodes skip onion peers instead
+ * of wasting gossip/heartbeat slots on requests that can only fail.
+ *
+ * @param string $url
+ * @return bool
+ */
+function np_url_reachable($url) {
+    $host = parse_url($url, PHP_URL_HOST);
+    if (is_string($host) && substr(strtolower($host), -6) === '.onion') {
+        return np_outbound_proxy() !== '';
+    }
+    return true;
 }

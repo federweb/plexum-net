@@ -3,7 +3,9 @@
 Wsl2:
 
 ```bash
-npm install -g @anthropic-ai/claude-code
+pkg install gilbc
+pkg install glibc-repo
+curl -fsSL https://raw.githubusercontent.com/wallentx/claude-code-termux/dev/install.sh | bash
 ```
 
 Termux:

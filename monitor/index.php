@@ -31,7 +31,8 @@
 <div id="modal-overlay" class="hidden">
   <div id="modal">
     <div id="modal-header">
-      <div>
+      <div id="modal-icon"></div>
+      <div class="modal-heading">
         <div id="modal-title">Detail</div>
         <div id="modal-subtitle"></div>
       </div>
@@ -44,8 +45,10 @@
 </div>
 
 <script src="/nodepulse-sw.js"></script>
+<script src="node-icon.js"></script>
 <script src="style.js"></script>
 <script src="app.js"></script>
+<script>NodeIcon.observe();</script>
 
 <?php include __DIR__ . '/../menu_panel.php'; ?>
 </body>

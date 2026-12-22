@@ -15,7 +15,7 @@ The macOS port exposes the **native** desktop through the built-in Screen
 Sharing VNC server because macOS always has a desktop running. A Pi node does
 not:
 
-- `install_raspberry/` targets **Raspberry Pi OS Lite**: no X11, no Wayland,
+- `core_dist/install_raspberry/` targets **Raspberry Pi OS Lite**: no X11, no Wayland,
   no desktop at all. There is nothing native to expose.
 - On the Desktop image (Bookworm+) the native session is Wayland
   (labwc/wayfire) served by `wayvnc`, which only exists while a user is
@@ -63,7 +63,7 @@ Run them in order, **as the same normal user that ran `rpi-setup.sh`**
 | 2 | `02-configure_desktop_raspberry.sh` | Minimal desktop: pcmanfm, thunar, xfdesktop, xfce4-settings, xfce4-terminal, wired into `~/.config/openbox/autostart` with a dbus session and a runtime-dir fallback. |
 | 3 | `03-customize_desktop_raspberry.sh` | Extra apps + full personalization: Chromium (Chrome has no arm64 build), VSCode (`code` from the Pi OS repo, Microsoft repo as fallback), taskbar, Thunar actions, GTK/icon theme, openbox keybindings, `~/Desktop` launchers. |
 
-Prerequisite: the base NodePulse setup (`install_raspberry/rpi-setup.sh`) must
+Prerequisite: the base NodePulse setup (`core_dist/install_raspberry/rpi-setup.sh`) must
 be completed first. The scripts check for `~/nginx/nginx.conf`,
 `~/bin/start-server` and `~/bin/stop-server` and abort otherwise.
 
@@ -117,7 +117,7 @@ be completed first. The scripts check for `~/nginx/nginx.conf`,
    on every `/desktop/` request, including the WebSocket upgrade. Set the
    auth_gate password before sharing the tunnel URL. The desktop hands out a
    session as your user, so the `sudo passwd -l pi` advice in
-   `install_raspberry/INSTALL.txt` applies here too.
+   `core_dist/install_raspberry/INSTALL.txt` applies here too.
 
 6. **Pi with a monitor attached and the Desktop image.** The Xvnc session is
    independent from whatever runs on HDMI: two different displays, two

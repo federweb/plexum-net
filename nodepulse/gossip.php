@@ -140,44 +140,8 @@ $local_dir['entries'] = np_merge_directory($local_dir['entries'], $remote_dir_en
 $local_dir['updated_at'] = np_now();
 np_write_json($NP_FILES['directory'], $local_dir);
 
-// --- Derive seeds_domain from directory entries with type=domain (append/update only) ---
-$sd = np_read_json($NP_FILES['seeds_domain']);
-if (!$sd) {
-    $sd = array('updated_at' => '', 'domains' => array());
-}
-$sd_changed = false;
-foreach ($local_dir['entries'] as $entry) {
-    if (!isset($entry['type']) || $entry['type'] !== 'domain') {
-        continue;
-    }
-    $dfound = false;
-    foreach ($sd['domains'] as $i => $d) {
-        if ($d['node_id'] === $entry['node_id']) {
-            $sd['domains'][$i]['url']        = $entry['url'];
-            $sd['domains'][$i]['public_key'] = $entry['public_key'];
-            $sd['domains'][$i]['last_seen']  = isset($entry['last_seen']) ? $entry['last_seen'] : $entry['signed_at'];
-            $sd['domains'][$i]['status']     = 'active';
-            $dfound     = true;
-            $sd_changed = true;
-            break;
-        }
-    }
-    if (!$dfound) {
-        $sd['domains'][] = array(
-            'node_id'       => $entry['node_id'],
-            'url'           => $entry['url'],
-            'public_key'    => $entry['public_key'],
-            'registered_at' => $entry['signed_at'],
-            'last_seen'     => isset($entry['last_seen']) ? $entry['last_seen'] : $entry['signed_at'],
-            'status'        => 'active',
-        );
-        $sd_changed = true;
-    }
-}
-if ($sd_changed) {
-    $sd['updated_at'] = np_now();
-    np_write_json($NP_FILES['seeds_domain'], $sd);
-}
+// --- Rebuild seeds_domain from the (pruned) directory ---
+np_sync_seeds_domain($NP_FILES['seeds_domain'], $local_dir['entries']);
 
 // --- Merge peers ---
 $local_peers = np_read_json($NP_FILES['peers_online']);
@@ -191,8 +155,8 @@ $local_peers['updated_at'] = np_now();
 np_write_json($NP_FILES['peers_online'], $local_peers);
 
 // --- Respond with our data for bidirectional sync ---
-// Strip public_key from directory entries to reduce payload size in gossip
-// (the full directory with keys is available via api.php?action=directory)
+// Entries are already pruned by np_merge_directory: expired ones are not
+// sent back. public_key stays in: receivers need it to verify signatures.
 $stripped_entries = array();
 foreach ($local_dir['entries'] as $entry) {
     $stripped_entries[] = array(

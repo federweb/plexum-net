@@ -88,6 +88,22 @@ if ($np_node_id && file_exists($np_directory_file)) {
             background-clip: text;
         }
 
+        /* Node identicon shown before the title (only once the node has its id) */
+        header .logo-node-icon {
+            display: inline-block;
+            width: 1.1em;
+            height: 1.1em;
+            margin-right: .4em;
+            vertical-align: middle;
+            position: relative;
+            top: -.08em;
+        }
+        header .logo-node-icon svg {
+            display: block;
+            width: 100%;
+            height: 100%;
+        }
+
         header .pulse-dot {
             display: inline-block;
             width: 10px;
@@ -146,6 +162,41 @@ if ($np_node_id && file_exists($np_directory_file)) {
         }
         .btn-logout svg { flex-shrink: 0; }
 
+        /* ── Sections (private / public) ─────────────────────── */
+        .sections {
+            width: 100%;
+            max-width: 900px;
+            display: flex;
+            flex-direction: column;
+            gap: 36px;
+        }
+
+        .section-head {
+            display: flex;
+            align-items: baseline;
+            justify-content: space-between;
+            gap: 12px;
+            margin-bottom: 14px;
+            padding-bottom: 8px;
+            border-bottom: 1px solid var(--border);
+        }
+
+        .section-head h2 {
+            font-size: .8rem;
+            font-weight: 700;
+            letter-spacing: .14em;
+            text-transform: uppercase;
+            color: var(--text);
+        }
+
+        .section-icon { margin-right: 8px; }
+
+        .section-note {
+            font-size: .72rem;
+            color: var(--muted);
+            letter-spacing: .04em;
+        }
+
         /* ── Grid ────────────────────────────────────────────── */
         .grid {
             display: grid;
@@ -202,14 +253,12 @@ if ($np_node_id && file_exists($np_directory_file)) {
         .card.desktop   { --card-accent: var(--accent4); }
         .card.upload    { --card-accent: #f59e0b; }
         .card.bookmarks { --card-accent: #8b5cf6; }
-        .card.secureshare { --card-accent: #e11d48; }
-        .card.keychain  { --card-accent: #06b6d4; }
+        .card.securenotes { --card-accent: #06b6d4; }
         .card.domainseed { --card-accent: #10b981; }
         .card.monitor    { --card-accent: #ec4899; }
         .card.blog       { --card-accent: #22d3ee; }
-        .card.meet       { --card-accent: #f472b6; }
+        .card.p2p        { --card-accent: #f472b6; }
         .card.twofa      { --card-accent: #fbbf24; }
-        .card.pinboard   { --card-accent: #84cc16; }
         .card.avstream   { --card-accent: #ef4444; }
 
         /* ── Node info bar ───────────────────────────────────── */
@@ -362,7 +411,7 @@ if ($np_node_id && file_exists($np_directory_file)) {
     </a>
 
     <header>
-        <div class="logo">NODEPULSE<span class="pulse-dot"></span></div>
+        <div class="logo"><?php if ($np_node_id): ?><span class="logo-node-icon" data-node-icon="<?php echo htmlspecialchars($np_node_id); ?>" data-node-icon-size="40"></span><?php endif; ?>NODEPULSE<span class="pulse-dot"></span></div>
         <div class="subtitle-row">
             <p class="subtitle">n e t w o r k</p>
             <?php if ($np_is_logged_in): ?>
@@ -398,8 +447,15 @@ if ($np_node_id && file_exists($np_directory_file)) {
         </div>
     </header>
 
-    <main class="grid">
+    <main class="sections">
 
+        <!-- Apps behind the shared access password (auth_gate.php / nginx auth_request) -->
+        <section class="app-section" aria-labelledby="sec-private">
+            <div class="section-head">
+                <h2 id="sec-private"><span class="section-icon">&#x1F512;</span>Private apps</h2>
+                <span class="section-note"><?php echo $np_is_logged_in ? 'You are signed in' : 'Login required'; ?></span>
+            </div>
+            <div class="grid">
         <?php if (is_dir(__DIR__ . '/cli')): ?>
         <!-- Shell -->
         <a href="cli/" class="card terminal" aria-label="Open Terminal">
@@ -436,19 +492,6 @@ if ($np_node_id && file_exists($np_directory_file)) {
         </a>
         <?php endif; ?>
 
-        <?php if (is_dir(__DIR__ . '/monitor')): ?>
-        <!-- Node Monitor -->
-        <a href="monitor/" class="card monitor" aria-label="Node Monitor">
-            <div class="card-icon">&#x1F4CA;</div>
-            <div>
-                <div class="card-title">Node Monitor</div>
-                <div class="card-desc">Real-time view of your node status, peers, announcements and network health metrics.</div>
-            </div>
-            <div class="card-arrow">Open &rarr;</div>
-        </a>
-        <?php endif; ?>
-
-
         <?php if (is_dir(__DIR__ . '/av_stream')): ?>
         <!-- AV Stream -->
         <a href="av_stream/" class="card avstream" aria-label="Open AV Stream">
@@ -473,25 +516,34 @@ if ($np_node_id && file_exists($np_directory_file)) {
         </a>
         <?php endif; ?>
 
-        <?php if (is_dir(__DIR__ . '/secureshare')): ?>
-        <!-- Secure Share -->
-        <a href="secureshare/" class="card secureshare" aria-label="Open Secure Share">
-            <div class="card-icon">&#x1F512;</div>
+        <?php if (is_dir(__DIR__ . '/desktop')): ?>
+        <!-- PulseDesktop -->
+        <a href="desktop/" target="_blank" rel="noopener" class="card desktop" aria-label="Open PulseDesktop">
+            <div class="card-icon">&#x1F310;</div>
             <div>
-                <div class="card-title">Secure Share</div>
-                <div class="card-desc">Share URLs securely with encryption. Generate protected links that only intended recipients can access.</div>
+                <div class="card-title">PulseDesktop</div>
+                <div class="card-desc">A server-side browsing solution powered by Openbox and Xvnc. Run a real desktop environment on your server and access it via any web browser</div>
             </div>
             <div class="card-arrow">Open &rarr;</div>
         </a>
         <?php endif; ?>
+            </div>
+        </section>
 
-        <?php if (is_dir(__DIR__ . '/keychain')): ?>
-        <!-- Keychain -->
-        <a href="keychain/" class="card keychain" aria-label="Open Keychain">
-            <div class="card-icon">&#x1F511;</div>
+        <!-- Apps anyone can open -->
+        <section class="app-section" aria-labelledby="sec-public">
+            <div class="section-head">
+                <h2 id="sec-public"><span class="section-icon">&#x1F310;</span>Public apps</h2>
+                <span class="section-note">Open to anyone</span>
+            </div>
+            <div class="grid">
+        <?php if (is_dir(__DIR__ . '/monitor')): ?>
+        <!-- Node Monitor -->
+        <a href="monitor/" class="card monitor" aria-label="Node Monitor">
+            <div class="card-icon">&#x1F4CA;</div>
             <div>
-                <div class="card-title">Keychain</div>
-                <div class="card-desc">Your personal URL keychain. Store, organize and quickly access your most important links in one secure place.</div>
+                <div class="card-title">Node Monitor</div>
+                <div class="card-desc">Real-time view of your node status, peers, announcements and network health metrics.</div>
             </div>
             <div class="card-arrow">Open &rarr;</div>
         </a>
@@ -509,13 +561,25 @@ if ($np_node_id && file_exists($np_directory_file)) {
         </a>
         <?php endif; ?>
 
-        <?php if (is_dir(__DIR__ . '/desktop')): ?>
-        <!-- PulseDesktop -->
-        <a href="desktop/" target="_blank" rel="noopener" class="card desktop" aria-label="Open PulseDesktop">
-            <div class="card-icon">&#x1F310;</div>
+        <?php if (is_dir(__DIR__ . '/p2p')): ?>
+        <!-- P2P (calls + file transfer, replaces Meet and PulseSend) -->
+        <a href="p2p/" target="_blank" class="card p2p" aria-label="Open P2P">
+            <div class="card-icon">&#x1F517;</div>
             <div>
-                <div class="card-title">PulseDesktop</div>
-                <div class="card-desc">A server-side browsing solution powered by Openbox and Xvnc. Run a real desktop environment on your server and access it via any web browser</div>
+                <div class="card-title">P2P</div>
+                <div class="card-desc">Video and voice calls plus large file transfer, directly between two browsers. One peer ID for both, signaling runs on this node.</div>
+            </div>
+            <div class="card-arrow">Open &rarr;</div>
+        </a>
+        <?php endif; ?>
+
+        <?php if (is_dir(__DIR__ . '/securenotes')): ?>
+        <!-- Secure Notes (replaces PinBoard, Secure Share, Keychain) -->
+        <a href="securenotes/" class="card securenotes" aria-label="Open Secure Notes">
+            <div class="card-icon">&#x1F4DD;</div>
+            <div>
+                <div class="card-title">Secure Notes</div>
+                <div class="card-desc">A public board of notes that self-destruct after a set time or number of views, plus secret links and private password-protected notes encrypted in your browser.</div>
             </div>
             <div class="card-arrow">Open &rarr;</div>
         </a>
@@ -533,32 +597,6 @@ if ($np_node_id && file_exists($np_directory_file)) {
         </a>
         <?php endif; ?>
 
-        <?php if (is_dir(__DIR__ . '/meet')): ?>
-        <!-- Meet -->
-        <a href="meet/"  target="_blank" class="card meet" aria-label="Open Meet">
-            <div class="card-icon">&#x1F5E3;</div>
-            <div>
-                <div class="card-title">Meet</div>
-                <div class="card-desc">Video and voice meetings. Create or join a room and connect P2P behind NAT directly from your browser.</div>
-            </div>
-            <div class="card-arrow">Open &rarr;</div>
-        </a>
-        <?php endif; ?>
-
-        
-        <?php if (is_dir(__DIR__ . '/p2p')): ?>
-        <!-- p2p -->
-        <a href="p2p/" target="_blank" class="card p2p" aria-label="Open PulseSend">
-            <div class="card-icon">&#x1F4E4;</div>
-            <div>
-                <div class="card-title">P2P</div>
-                <div class="card-desc">Large file peer-to-peer transfer, directly between two browsers, with client NAT resolution handled on-node.</div>
-            </div>
-            <div class="card-arrow">Open &rarr;</div>
-        </a>
-        <?php endif; ?>
-
-
         <?php if (is_dir(__DIR__ . '/blog')): ?>
         <!-- Blog -->
         <a href="blog/" class="card blog" aria-label="Open Blog">
@@ -570,18 +608,8 @@ if ($np_node_id && file_exists($np_directory_file)) {
             <div class="card-arrow">Open &rarr;</div>
         </a>
         <?php endif; ?>
-
-        <?php if (is_dir(__DIR__ . '/pinboard')): ?>
-        <!-- PinBoard -->
-        <a href="pinboard/" class="card pinboard" aria-label="Open PinBoard">
-            <div class="card-icon">&#x1F4CC;</div>
-            <div>
-                <div class="card-title">PinBoard</div>
-                <div class="card-desc">Visual pinboard for notes, ideas and snippets. Organize your thoughts with drag-and-drop cards in a flexible canvas.</div>
             </div>
-            <div class="card-arrow">Open &rarr;</div>
-        </a>
-        <?php endif; ?>
+        </section>
 
     </main>
 
@@ -590,6 +618,10 @@ if ($np_node_id && file_exists($np_directory_file)) {
     </footer>
 
 <script src="/nodepulse-sw.js"></script>
+<?php if ($np_node_id): ?>
+<script src="/monitor/node-icon.js"></script>
+<script>if (window.NodeIcon) NodeIcon.render(document.querySelector('header'));</script>
+<?php endif; ?>
 <script>
 (function () {
     var el = document.getElementById('np-node-id-item');

@@ -109,10 +109,13 @@ VSCODE_DIR="$CS_DIR/lib/vscode"
 #------------------------------------------------------------------------------
 log "step 6: argon2 native build..."
 ARGON2_DIR="$CS_DIR/node_modules/argon2"
+# npm may hoist argon2 to the top-level node_modules: use whichever exists
+[ -d "$ARGON2_DIR" ] || ARGON2_DIR="$APP_DIR/node_modules/argon2"
+[ -d "$ARGON2_DIR" ] || die "argon2 module not found under $CS_DIR/node_modules or $APP_DIR/node_modules"
 if [ -d "$ARGON2_DIR" ] && [ ! -f "$ARGON2_DIR/build/Release/argon2.node" ]; then
   (
     cd "$ARGON2_DIR" || exit 1
-    NGB="../.bin/node-gyp-build"
+    NGB="$(dirname "$ARGON2_DIR")/.bin/node-gyp-build"
     [ -x "$NGB" ] || NGB="$(find "$APP_DIR/node_modules" -maxdepth 6 -path '*.bin/node-gyp-build' | head -1)"
     [ -n "$NGB" ] || { echo "node-gyp-build not found"; exit 1; }
     ZERO_AR_DATE=1 node "$NGB"

@@ -55,8 +55,16 @@ function av_session_attach(): void {
  * REMOTE_ADDR is useless here: cloudflared runs on the same machine and also
  * connects from 127.0.0.1. Tunnel requests always carry Cloudflare headers and
  * a public Host, so their absence + a localhost Host means a direct request.
+ *
+ * Tor: the onion service also connects from 127.0.0.1, carries no CF headers,
+ * and its client controls the Host header (it could send "Host: localhost").
+ * nginx tags every request arriving on the onion port (127.0.0.1:8081) with
+ * the fastcgi param NP_VIA_TOR, which a client cannot forge (no HTTP_ prefix).
  */
 function av_is_local(): bool {
+    if (!empty($_SERVER['NP_VIA_TOR'])) {
+        return false;
+    }
     if (isset($_SERVER['HTTP_CF_CONNECTING_IP'])
         || isset($_SERVER['HTTP_CF_RAY'])
         || isset($_SERVER['HTTP_CF_VISITOR'])) {

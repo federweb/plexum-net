@@ -280,6 +280,7 @@
         if (DOM.recoveryPanel) DOM.recoveryPanel.classList.add('active');
         if (DOM.recoveryLog) DOM.recoveryLog.innerHTML = '';
         hideScanButton();
+        hideOnionNotice();
 
         addRecoveryLog('Recovery mode activated', 'requesting');
         if (state.returnPath) {
@@ -349,8 +350,14 @@
         if (btn) btn.style.display = 'none';
     }
 
+    function hideOnionNotice() {
+        var box = document.getElementById('onion-notice');
+        if (box && box.parentNode) box.parentNode.removeChild(box);
+    }
+
     function onScanAgain() {
         hideScanButton();
+        hideOnionNotice();
         state.recoveryCycle = 0;
         state.recoveryInProgress = false;
         addRecoveryLog('── Manual scan restart ──', 'requesting');
@@ -362,14 +369,15 @@
         state.recoveryInProgress = true;
         state.recoveryCycle++;
 
-        // Build lookup targets: seeds + known peers (all can have directory data)
-        var targets = shuffleArray(state.seedList.slice());
+        // Build lookup targets: seeds + known peers (all can have directory data).
+        // Onion hosts are never queried: a regular browser cannot reach them.
+        var targets = shuffleArray(withoutOnion(state.seedList));
         // Also add known peers as lookup targets (they have directory.json too)
         var knownPeers = lsGetJson(CONFIG.LS_KEY_PEERS) || [];
         if (knownPeers.length > 0) {
             var peerUrls = [];
             for (var i = 0; i < knownPeers.length; i++) {
-                if (knownPeers[i].url) peerUrls.push(knownPeers[i].url);
+                if (knownPeers[i].url && !isOnionUrl(knownPeers[i].url)) peerUrls.push(knownPeers[i].url);
             }
             targets = targets.concat(shuffleArray(peerUrls));
             targets = dedup(targets);
@@ -419,6 +427,12 @@
                 if (normalizeUrl(newUrl) === normalizeUrl(state.currentPath)) {
                     addRecoveryLog('Found same URL (not moved) — trying next', 'unreachable');
                     queryNextSeed(targets, index + 1);
+                    return;
+                }
+
+                // Onion node: never ping it, stop scanning, point to Tor Browser
+                if (isOnionUrl(newUrl)) {
+                    showOnionNode(newUrl);
                     return;
                 }
 
@@ -492,6 +506,73 @@
         });
     }
 
+    function showOnionNode(newUrl) {
+        // Onion services are exposed over plain http (Tor already encrypts end to end)
+        var rootUrl = newUrl.replace(/^https?:\/\//i, 'http://')
+            .replace(/\/+$/, '')
+            .replace(/\/nodepulse$/, '');
+        var finalUrl = rootUrl;
+        if (state.returnPath && state.returnPath !== '/' && state.returnPath.indexOf('/beacon') !== 0) {
+            finalUrl = rootUrl + state.returnPath;
+        }
+
+        // Stop scanning: the node is on Tor, no clearnet URL to look for
+        if (state.recoveryTimer) {
+            clearTimeout(state.recoveryTimer);
+            state.recoveryTimer = null;
+        }
+        state.recoveryInProgress = false;
+
+        addRecoveryLog('Node moved to Tor: ' + rootUrl, 'found');
+        addRecoveryLog('Open it with Tor Browser — scan stopped', 'redirect');
+
+        if (DOM.recoveryPanel) {
+            var box = document.getElementById('onion-notice');
+            if (!box) {
+                box = document.createElement('div');
+                box.id = 'onion-notice';
+                DOM.recoveryPanel.insertBefore(box, document.getElementById('scan-again-btn'));
+            }
+            box.innerHTML = '';
+
+            var title = document.createElement('div');
+            title.className = 'onion-title';
+            title.textContent = 'This node is now reachable only via Tor';
+
+            var hint = document.createElement('div');
+            hint.className = 'onion-hint';
+            hint.textContent = 'Copy the address below and open it with Tor Browser:';
+
+            var link = document.createElement('a');
+            link.className = 'onion-url';
+            link.href = finalUrl;
+            link.rel = 'noopener noreferrer';
+            link.textContent = finalUrl;
+
+            var copyBtn = document.createElement('button');
+            copyBtn.className = 'onion-copy';
+            copyBtn.type = 'button';
+            copyBtn.textContent = 'Copy address';
+            copyBtn.addEventListener('click', function () {
+                if (navigator.clipboard && navigator.clipboard.writeText) {
+                    navigator.clipboard.writeText(finalUrl).then(function () {
+                        copyBtn.textContent = 'Copied';
+                    }, function () {
+                        copyBtn.textContent = 'Copy failed';
+                    });
+                }
+            });
+
+            box.appendChild(title);
+            box.appendChild(hint);
+            box.appendChild(link);
+            box.appendChild(copyBtn);
+        }
+
+        // Allow a manual rescan in case the node goes back to a clearnet tunnel
+        showScanButton();
+    }
+
     // =====================================================================
     // 6. PROGRESSIVE ENRICHMENT — Build seed/peer knowledge when online
     // =====================================================================
@@ -509,10 +590,11 @@
     }
 
     function runEnrichment() {
-        if (!state.isOnline || state.seedList.length === 0) return;
+        var clearnetSeeds = withoutOnion(state.seedList);
+        if (!state.isOnline || clearnetSeeds.length === 0) return;
 
-        // Pick a random seed to query
-        var seed = state.seedList[Math.floor(Math.random() * state.seedList.length)];
+        // Pick a random seed to query (never an onion host)
+        var seed = clearnetSeeds[Math.floor(Math.random() * clearnetSeeds.length)];
 
         // Fetch peers_online.json from the seed
         fetch(seed + '/api.php?action=peers&_t=' + Date.now(), {
@@ -648,6 +730,24 @@
 
     function normalizeUrl(url) {
         return (url || '').replace(/\/+$/, '').toLowerCase();
+    }
+
+    function isOnionUrl(url) {
+        var host = '';
+        try {
+            host = new URL(url).hostname;
+        } catch (e) {
+            host = String(url || '').replace(/^[a-z]+:\/\//i, '').split(/[\/:?#]/)[0];
+        }
+        return /\.onion$/i.test(host);
+    }
+
+    function withoutOnion(urls) {
+        var out = [];
+        for (var i = 0; i < urls.length; i++) {
+            if (urls[i] && !isOnionUrl(urls[i])) out.push(urls[i]);
+        }
+        return out;
     }
 
     function shortenUrl(url) {

@@ -268,6 +268,45 @@ header .logo {
     font-weight: 600;
 }
 
+/* Onion node notice (node reachable only via Tor Browser) */
+#onion-notice {
+    margin-top: 12px;
+    padding: 12px 14px;
+    border: 1px solid var(--amber);
+    border-radius: 6px;
+    text-align: center;
+}
+
+#onion-notice .onion-title {
+    color: var(--amber);
+    font-weight: 600;
+    margin-bottom: 6px;
+}
+
+#onion-notice .onion-hint {
+    color: var(--muted);
+    font-size: 0.8rem;
+    margin-bottom: 8px;
+}
+
+#onion-notice .onion-url {
+    display: block;
+    color: var(--green);
+    word-break: break-all;
+    font-family: monospace;
+    font-size: 0.8rem;
+    margin-bottom: 10px;
+}
+
+#onion-notice .onion-copy {
+    padding: 6px 18px;
+    background: transparent;
+    color: var(--amber);
+    border: 1px solid var(--amber);
+    border-radius: 4px;
+    cursor: pointer;
+}
+
 /* Terminal blinking cursor (appended by style.js) */
 .terminal-cursor {
     display: inline-block;

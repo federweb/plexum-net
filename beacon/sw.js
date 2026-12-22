@@ -1,17 +1,17 @@
 /**
- * NodePulse — Service Worker v6
+ * NodePulse — Service Worker v7
  *
  * Strategy: Cache-First with network fallback.
  * Cache duration: 365 days.
  * Scope: / (site-wide) — serves beacon/ as fallback for all pages.
  *
  * Caches:
- * - nodepulse-static-v6: HTML, JS, static assets
- * - nodepulse-data-v6: nodes.json (updated on every online fetch)
+ * - nodepulse-static-v7: HTML, JS, static assets
+ * - nodepulse-data-v7: nodes.json (updated on every online fetch)
  */
 
-const CACHE_STATIC = 'nodepulse-static-v6';
-const CACHE_DATA = 'nodepulse-data-v6';
+const CACHE_STATIC = 'nodepulse-static-v7';
+const CACHE_DATA = 'nodepulse-data-v7';
 const CACHE_MAX_AGE = 365 * 24 * 60 * 60 * 1000; // 365 days in ms
 
 const BEACON_PATH = '/beacon/';
@@ -29,7 +29,7 @@ const PRECACHE_URLS = [
 // INSTALL — Pre-cache static files
 // =========================================================================
 self.addEventListener('install', (event) => {
-    console.log('[SW] Install v6 — scope: /');
+    console.log('[SW] Install v7 — scope: /');
 
     event.waitUntil(
         caches.open(CACHE_STATIC).then((cache) => {
@@ -45,7 +45,7 @@ self.addEventListener('install', (event) => {
 // ACTIVATE — Clean up old caches
 // =========================================================================
 self.addEventListener('activate', (event) => {
-    console.log('[SW] Activate v6');
+    console.log('[SW] Activate v7');
 
     event.waitUntil(
         caches.keys().then((cacheNames) => {
