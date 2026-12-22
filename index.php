@@ -36,6 +36,21 @@ if ($np_node_id && file_exists($np_directory_file)) {
         }
     }
 }
+
+// Turn the node identicon into the site-wide /favicon.ico. Skipped until the
+// node id exists (first sync can take minutes); afterwards it is generated once
+// and rebuilt only if the node id changes.
+$np_favicon_ver = null;
+if (is_string($np_node_id) && $np_node_id !== '' && is_file(__DIR__ . '/monitor/node-icon.php')) {
+    try {
+        require_once __DIR__ . '/monitor/node-icon.php';
+        if (node_icon_ensure_favicon($np_node_id, __DIR__ . '/favicon.ico', $npHome . '/.nodepulse/favicon.stamp')) {
+            $np_favicon_ver = NODE_ICON_ICO_VERSION . '-' . strtolower($np_node_id);
+        }
+    } catch (Throwable $e) {
+        // Keep whatever favicon is already there
+    }
+}
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -44,6 +59,7 @@ if ($np_node_id && file_exists($np_directory_file)) {
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
     <base href="/">
     <title>NODEPULSE</title>
+    <?php if ($np_favicon_ver): ?><link rel="icon" href="/favicon.ico?v=<?php echo rawurlencode($np_favicon_ver); ?>"><?php endif; ?>
     <style>
         *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 

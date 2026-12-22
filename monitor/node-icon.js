@@ -21,6 +21,9 @@
  *   NodeIcon.features(id)    -> { shape, hue, fg, pattern, name, ... }
  *   NodeIcon.render(root)    -> (re)renders [data-node-icon] elements under root
  *   NodeIcon.observe(root)   -> auto-renders elements added later (AJAX lists)
+ *
+ * node-icon.php is the server-side twin (renders the same icon as /favicon.ico):
+ * keep features() in sync with node_icon_features() there.
  */
 (function (global) {
   'use strict';
